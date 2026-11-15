@@ -2,9 +2,9 @@
   "assets": [
     {
       "name": "YunGet-aria2-kernel-arm64-v8a.apk",
-      "browser_download_url": "https://github.com/jiayuxuan123/YunGet/releases/download/v2.7.25/YunGet-aria2-kernel-arm64-v8a.apk",
-      "size": 8136903,
-      "digest": "sha256:5ab894b16dff5bb9b9b1981ba68eb4aad661f8570d0204ea6e2e66e9fa54ff5d"
+      "browser_download_url": "https://github.com/ThalynnX/YunGet/releases/download/v2.7.35/YunGet-aria2-kernel-arm64-v8a.apk",
+      "size": 8136975,
+      "digest": "sha256:ca3b530d75106ad28bb79d73cd85565aef3de6a122827f4de9ca27ab085eb00b"
     }
   ]
 }
