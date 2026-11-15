@@ -54,7 +54,7 @@ object AnnouncementApi {
     /** 公告文件在主仓库里的路径。维护者改这个文件即可发公告。 */
     private const val FILE_PATH = "announcements.json"
 
-    private const val REPO = "jiayuxuan123/YunGet"
+    private const val REPO = "ThalynnX/YunGet"
     private const val RAW_URL = "https://raw.githubusercontent.com/$REPO/main/$FILE_PATH"
 
     /** 公告文件很小（几 KB），上限给 512KB 足够容纳长文，也防了异常响应。 */
