@@ -22,12 +22,12 @@ internal class Aria2KernelDownload(private val client: OkHttpClient) {
 
     companion object {
         const val NAME = "YunGet-aria2-kernel-arm64-v8a.apk"
-        private const val PREFIX = "https://github.com/jiayuxuan123/YunGet/releases/download/"
+        private const val PREFIX = "https://github.com/ThalynnX/YunGet/releases/download/"
         private const val MAX_BYTES = 64L * 1024 * 1024
         val metadataUrls = listOf(
             "https://yunget.yunl.us.ci/assets/releases.json",
-            "https://raw.githubusercontent.com/jiayuxuan123/YunGet/main/website/data/releases.json",
-            "https://api.github.com/repos/jiayuxuan123/YunGet/releases/latest",
+            "https://raw.githubusercontent.com/ThalynnX/YunGet/main/website/data/releases.json",
+            "https://api.github.com/repos/ThalynnX/YunGet/releases/latest",
         )
 
         fun parseAsset(text: String): Asset {
