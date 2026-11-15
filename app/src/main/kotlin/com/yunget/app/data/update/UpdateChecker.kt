@@ -35,7 +35,7 @@ object UpdateChecker {
      * 再多也只是徒增响应体积，30 个足够覆盖到"比当前版本新的那个"。
      */
     private const val RELEASES_LIST_URL =
-        "https://api.github.com/repos/jiayuxuan123/YunGet/releases?per_page=30"
+        "https://api.github.com/repos/ThalynnX/YunGet/releases?per_page=30"
 
     /**
      * 任意仓库的 Release 列表接口（Gopeed 内核仓库等参数化调用用）。
