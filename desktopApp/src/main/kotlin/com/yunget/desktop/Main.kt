@@ -86,7 +86,7 @@ fun main() {
         JOptionPane.showMessageDialog(
             null,
             "启动失败：无法加载 TurboDL 原生引擎库。\n${err.message.orEmpty()}",
-            "YunGet 启动错误",
+            "光启云取 启动错误",
             JOptionPane.ERROR_MESSAGE,
         )
         return
@@ -112,8 +112,8 @@ fun main() {
         }
         JOptionPane.showMessageDialog(
             null,
-            "YunGet 初始化失败：\n${err.javaClass.simpleName}: ${err.message.orEmpty()}\n详情已写入 ${File(dataDirectory, "startup-error.log").absolutePath}",
-            "YunGet 启动错误",
+            "光启云取 初始化失败：\n${err.javaClass.simpleName}: ${err.message.orEmpty()}\n详情已写入 ${File(dataDirectory, "startup-error.log").absolutePath}",
+            "光启云取 启动错误",
             JOptionPane.ERROR_MESSAGE,
         )
         return
@@ -127,9 +127,9 @@ fun main() {
         val appScope = rememberCoroutineScope()
 
         val windowTitle = if (activeCount > 0) {
-            "YunGet — $activeCount 个任务进行中 · ${formatSpeed(totalSpeed)}"
+            "光启云取 — $activeCount 个任务进行中 · ${formatSpeed(totalSpeed)}"
         } else {
-            "YunGet"
+            "光启云取"
         }
         val windowState = rememberWindowState(
             size = DpSize(config.windowWidthDp.dp, config.windowHeightDp.dp),
@@ -172,7 +172,7 @@ fun main() {
                         onRequest = { req ->
                             appScope.launch {
                                 val fromLabel = when (req.source) {
-                                    "android" -> "手机云取"
+                                    "android" -> "手机端光启云取"
                                     "extension" -> "链接助手"
                                     else -> "外部请求"
                                 }
@@ -289,7 +289,7 @@ fun main() {
                 tooltip = windowTitle,
                 onAction = { windowVisible = true },
                 menu = {
-                    Item("打开 YunGet 主窗口", onClick = { windowVisible = true })
+                    Item("打开光启云取主窗口", onClick = { windowVisible = true })
                     Item("新建下载任务", onClick = {
                         windowVisible = true
                         showNewDownloadDialog = true
@@ -305,7 +305,7 @@ fun main() {
                         revealInExplorer(File(config.downloadDirectory))
                     })
                     Separator()
-                    Item("退出 YunGet", onClick = ::exitApplication)
+                    Item("退出光启云取", onClick = ::exitApplication)
                 },
             )
         }
@@ -317,7 +317,7 @@ fun main() {
                     if (!minimizedNotified) {
                         minimizedNotified = true
                         trayState.sendNotification(
-                            Notification("YunGet 已最小化到托盘", "后台任务将继续运行，右键托盘图标可恢复或退出。", Notification.Type.Info)
+                            Notification("光启云取已最小化到托盘", "后台任务将继续运行，右键托盘图标可恢复或退出。", Notification.Type.Info)
                         )
                     }
                 } else {

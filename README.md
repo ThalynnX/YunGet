@@ -4,6 +4,8 @@
 >
 > **本项目是 [CYQawa/YunX（云析）](https://github.com/CYQawa/YunX) 的二次开发版本**，在其协议与架构基础上进行功能扩展，并将下载能力逐步迁移至独立的 [TurboDL](https://github.com/jiayuxuan123/TurboDL) 下载引擎。遵循 GNU AGPL-3.0 协议开源。
 
+> **本仓库为「光启科技 · 光启云取」自签分发分支**（[ThalynnX/YunGet](https://github.com/ThalynnX/YunGet)）：仓库/更新源/内核源均指向本仓库，内核为同证书重签版本，Windows 安装包统一打上「光启云取 / 光启科技」品牌。上游版权声明、LICENSE 与 NOTICE 完整保留，修改部分同样以 AGPL-3.0 开源。
+
 本版带来五项跨端实用升级：分网盘默认安全并发与快捷调节面板（支持自定义覆盖或关闭，更新后弹窗说明）、五网盘大文件直链过期自动换链续传、跨端 WebDAV 扩展同步（多账号+收藏+完整设置）、Windows 浏览器扩展一键接管/防休眠/完任务关机，以及 Android 空间预检、切网自动重连、带请求头 curl/aria2 导出与局域网推电脑下载。详见 [2.7.48 更新日志](engineering/releases/2.7.48.md)。
 
 当前版本 **2.7.48**（versionCode 98）· Android 7.0+（minSdk 24，targetSdk 34）· Windows x64 · 内置 TurboDL 0.5.0.10

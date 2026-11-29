@@ -52,8 +52,8 @@ import javax.swing.filechooser.FileNameExtensionFilter
 
 internal object DesktopAppMeta {
     const val FALLBACK_VERSION = "2.7.43"
-    const val RELEASES_API_URL = "https://api.github.com/repos/jiayuxuan123/YunGet/releases?per_page=30"
-    const val RELEASES_WEB_URL = "https://github.com/jiayuxuan123/YunGet/releases"
+    const val RELEASES_API_URL = "https://api.github.com/repos/ThalynnX/YunGet/releases?per_page=30"
+    const val RELEASES_WEB_URL = "https://github.com/ThalynnX/YunGet/releases"
 
     val currentVersion: String
         get() = System.getProperty("jpackage.app-version")
@@ -123,7 +123,7 @@ internal object DesktopLogStore {
                 log(DesktopLogLevel.ERROR, cat, tag, msg)
             },
         )
-        info("desktop", "startup", "YunGet Desktop ${DesktopAppMeta.currentVersion} initialized")
+        info("desktop", "startup", "GuangqiYunGet Desktop ${DesktopAppMeta.currentVersion} initialized")
     }
 
     fun currentLogFile(): File? = logFile
@@ -193,7 +193,7 @@ internal object DesktopUpdateChecker {
         val req = Request.Builder()
             .url(DesktopAppMeta.RELEASES_API_URL)
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "YunGet-Desktop/${DesktopAppMeta.currentVersion}")
+            .header("User-Agent", "GuangqiYunGet-Desktop/${DesktopAppMeta.currentVersion}")
             .get()
             .build()
         val body = CoreHttp.client().newCall(req).execute().use { resp ->
@@ -449,7 +449,7 @@ internal fun DesktopUpdateDialog(
 
 internal fun pickExportJsonFile(defaultName: String = "yunget-desktop-config.json"): File? {
     val chooser = JFileChooser(File(System.getProperty("user.home"), "Desktop")).apply {
-        dialogTitle = "导出 YunGet 配置备份"
+        dialogTitle = "导出光启云取配置备份"
         selectedFile = File(currentDirectory, defaultName)
         fileFilter = FileNameExtensionFilter("JSON 配置文件 (*.json)", "json")
     }
@@ -460,7 +460,7 @@ internal fun pickExportJsonFile(defaultName: String = "yunget-desktop-config.jso
 
 internal fun pickImportJsonFile(): File? {
     val chooser = JFileChooser(File(System.getProperty("user.home"), "Desktop")).apply {
-        dialogTitle = "选择 YunGet 配置备份文件"
+        dialogTitle = "选择光启云取配置备份文件"
         fileSelectionMode = JFileChooser.FILES_ONLY
         fileFilter = FileNameExtensionFilter("JSON 配置文件 (*.json)", "json")
     }

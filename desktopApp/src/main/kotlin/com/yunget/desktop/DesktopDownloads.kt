@@ -616,7 +616,7 @@ internal fun defaultSourceLabel(kind: TransferKind): String = when (kind) {
 internal fun loadDesktopNative() {
     val directory = File(System.getProperty("yunget.native.bin")
         ?: System.getProperty("compose.application.resources.dir")
-        ?: error("请从包含 TurboDL 原生库的云取安装包启动"))
+        ?: error("请从包含 TurboDL 原生库的光启云取安装包启动"))
     // Resolve the media DLL chain explicitly for Java's Windows library loader.
     for (component in listOf("avutil", "avcodec", "avformat")) {
         val dll = directory.listFiles { file -> file.name.matches(Regex("$component-[0-9]+\\.dll")) }

@@ -737,7 +737,7 @@ internal fun DesktopSettingsTab(
 
             SettingsSection(
                 title = "引擎能力与数据目录",
-                description = "YunGet Windows 桌面版（原生 TurboDL 内核 + Compose Desktop）。",
+                description = "光启云取 Windows 桌面版 · 光启科技（原生 TurboDL 内核 + Compose Desktop）。",
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),

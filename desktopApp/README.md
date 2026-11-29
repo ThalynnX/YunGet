@@ -1,6 +1,6 @@
-# 云取桌面客户端
+# 光启云取 Windows 桌面客户端（光启科技）
 
-Windows 客户端和 Android 共用根目录 `gradle.properties` 里的 `yungetVersion`。新客户端的界面使用 Compose Multiplatform。平板与桌面共用宽屏导航，窄窗口切换为底部导航。
+本目录是「光启云取」Windows x64 客户端，原生 Compose Desktop 界面、无 WebView 外壳，底层直连 TurboDL C++ 引擎。Windows 客户端和 Android 共用根目录 `gradle.properties` 里的 `yungetVersion`。新客户端的界面使用 Compose Multiplatform。平板与桌面共用宽屏导航，窄窗口切换为底部导航。
 
 - `shared-ui` 提供导航、图标、亮暗配色、字阶、设置分组、HTTP 版本选择和分享链接输入。
 - `core` 提供纯 Kotlin 的网盘协议、分享链接解析和数据模型。
@@ -14,7 +14,7 @@ Windows 客户端和 Android 共用根目录 `gradle.properties` 里的 `yungetV
 .\desktopApp\build-windows.ps1 -NativeBin <TurboDL-bin> -Jdk <JDK-21> -OutputDirectory <输出目录>
 ```
 
-从输出目录启动 `YunGet\YunGet.exe`。便携包包含 Java 运行时和引擎库。窗口可缩放，同一套导航在平板宽度和紧凑宽度之间切换。
+从输出目录启动 `GuangqiYunGet\GuangqiYunGet.exe`。便携包包含 Java 运行时和引擎库。窗口可缩放，同一套导航在平板宽度和紧凑宽度之间切换。
 
 ## 当前测试范围
 
@@ -23,3 +23,11 @@ Windows 客户端和 Android 共用根目录 `gradle.properties` 里的 `yungetV
 「我的网盘」支持搜索平台。小飞机使用现有个人盘界面。城通、阿里云盘、天翼云盘、腾讯微云、联通沃盘和 PikPak 使用独立的 Edge 或 Chrome 会话，在官网登录、浏览和下载。各网盘保存自己的本机会话，可在关闭该网盘窗口后从云取退出。智能解析识别网页版网盘分享后提供官网入口，城通已支持的公开分享继续使用内置解析。
 
 Windows 本地集成测试覆盖从同一任务记录重启并恢复、校验文件内容、保留已占用的目标文件以及仅重试保存。旧 Flutter 客户端的源码保留为历史归档。
+
+## 打包 MSI 安装包（光启科技品牌）
+
+```powershell
+.\gradlew.bat :desktopApp:packageMsi -PyungetDesktopNativeBin=<TurboDL-bin> --console=plain
+```
+
+产物在 `desktopApp\build\compose\binaries\main\msi\GuangqiYunGet-<版本>.msi`，安装后显示名称为「GuangqiYunGet」、发布者为「光启科技」。若需要安装包文件名用中文，可在打包后重命名为 `光启云取-<版本>-x64-Setup.msi`（改名不影响安装与升级）。

@@ -54,8 +54,11 @@ compose.desktop {
         mainClass = "com.yunget.desktop.MainKt"
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
-            packageName = "YunGet"
+            packageName = "GuangqiYunGet"
             packageVersion = providers.gradleProperty("yungetVersion").get()
+            vendor = "光启科技"
+            description = "光启云取 · 网盘分享解析与高速下载（Windows x64）"
+            copyright = "Copyright (C) 光启科技 · 基于 YunGet / YunX 二次开发，AGPL-3.0"
             appResourcesRootDir.set(nativeResources)
             modules(
                 "java.desktop",

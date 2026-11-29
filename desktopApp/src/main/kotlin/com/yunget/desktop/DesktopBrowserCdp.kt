@@ -526,7 +526,7 @@ internal object DesktopWebLoginRegistry {
             kind = DriveAccountKind.QUARK,
             loginUrl = QuarkConstants.LOGIN_URL,
             cookieDomains = listOf("pan.quark.cn", "quark.cn"),
-            hint = "在弹出的浏览器窗口中扫码或登录后，YunGet 会自动捕获夸克 Cookie 并完成绑定。",
+            hint = "在弹出的浏览器窗口中扫码或登录后，光启云取会自动捕获夸克 Cookie 并完成绑定。",
             isPlausible = { QuarkConstants.isValidCookie(it) },
         ),
         DesktopWebLoginSpec(

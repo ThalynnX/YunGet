@@ -44,7 +44,7 @@ internal object DesktopSystemPower {
         return runCatching {
             ProcessBuilder(
                 "shutdown", "/s", "/t", delay.toString(),
-                "/c", "云取全部下载任务已完成，将在 $delay 秒后关机（可在云取窗口中取消）",
+                "/c", "光启云取全部下载任务已完成，将在 $delay 秒后关机（可在云取窗口中取消）",
             ).start().waitFor() == 0
         }.getOrDefault(false)
     }
