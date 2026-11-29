@@ -75,7 +75,7 @@ compose.desktop {
                 dirChooser = true
                 perUserInstall = true
                 shortcut = true
-                menuGroup = "YunGet"
+                menuGroup = "光启云取"
                 upgradeUuid = "9a3f8c21-6c9a-4c3f-a8c7-0f61d7b11a2e"
             }
         }
