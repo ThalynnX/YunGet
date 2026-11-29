@@ -11,6 +11,7 @@
          缺这条时进度通知仍能显示，但不会进入状态栏的实时进度区域。 -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 扫码解析只在相机取景和本机解码时使用相机，不上传画面。 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 锁屏保持下载：息屏时维持 Wi-Fi/CPU，避免长时间下载断连 -->
@@ -209,6 +210,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="www.123pan.com" android:pathPrefix="/s/" />
                 <data android:scheme="https" android:host="www.123865.com" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="www.123684.com" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="www.123912.com" android:pathPrefix="/s/" />
                 <data android:scheme="https" android:host="www.123pan.cn" android:pathPrefix="/s/" />
                 <data android:scheme="https" android:host="share.123pan.cn" android:pathPrefix="/123pan/" />
                 <data android:scheme="https" android:host="*.share.123pan.cn" android:pathPrefix="/123pan/" />
@@ -243,6 +246,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="guangya.com" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="guangyapan.com" android:pathPrefix="/" />
+                <data android:scheme="https" android:host="www.guangyapan.com" android:pathPrefix="/" />
+                <data android:scheme="https" android:host="*.guangyapan.com" android:pathPrefix="/" />
             </intent-filter>
         </activity-alias>
 
@@ -273,6 +279,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="ilanzou.com" android:pathPrefix="/" />
+                <data android:scheme="https" android:host="www.ilanzou.com" android:pathPrefix="/" />
+                <data android:scheme="https" android:host="*.ilanzou.com" android:pathPrefix="/" />
             </intent-filter>
         </activity-alias>
 

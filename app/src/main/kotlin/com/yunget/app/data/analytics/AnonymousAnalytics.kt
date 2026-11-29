@@ -66,14 +66,22 @@ object AnonymousAnalytics {
         worker?.cancel()
         uploader?.cancel()
         queue?.setEnabled(enabled)
-        if (!enabled) { worker = null; return }
+        if (!enabled) {
+            worker = null
+            uploader = null
+            return
+        }
         worker = scope.launch {
             for (signal in wake) {
                 delay(500)
                 while (isActive) {
                     val batch = queue?.peek() ?: break
                     val sender = synchronized(this@AnonymousAnalytics) {
-                        uploader ?: AnalyticsUpload(checkNotNull(queue), AnalyticsUpload.client(), CommunityApi.analyticsUrl)
+                        uploader ?: AnalyticsUpload(
+                            checkNotNull(queue),
+                            AnalyticsUpload.client(),
+                            CommunityApi.analyticsUrl,
+                        )
                             .also { uploader = it }
                     }
                     val identity = synchronized(this@AnonymousAnalytics) {
@@ -102,7 +110,9 @@ object AnonymousAnalytics {
         scope.launch {
             val payload = JSONObject().put("event_id", UUID.randomUUID().toString())
                 .put("event", event).put("product", "yunget").put("app_version", appVersion)
-                .put("platform", "android").put("properties", JSONObject().apply {
+                .put("platform", "android")
+                .put("time_bucket", System.currentTimeMillis() / 60_000L)
+                .put("properties", JSONObject().apply {
                     put("schema_version", 2)
                     put("api", Build.VERSION.SDK_INT)
                     put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")

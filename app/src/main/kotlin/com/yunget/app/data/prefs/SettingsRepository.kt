@@ -14,7 +14,7 @@ class SettingsRepository(context: Context) {
     /**
      * 下载线程数（分片并发上限；引擎慢启动在 [4, 该值] 间动态爬升）。默认 16。
      *
-     * 上限 **256** = 引擎（TurboDL `maxConnectionsPerTask`）支持的最大值；
+     * 原生 HTTP 支持 512，兼容下载器保留 256 上限。
      * 以前这里卡在 128，白白少用一半（上游 YunX 也早已开放到更高）。
      */
     var downloadThreads: Int
@@ -197,7 +197,8 @@ class SettingsRepository(context: Context) {
      * 不能让用户以为点了就立即换引擎。
      */
     var downloadEngineId: String
-        get() = prefs.getString("download_engine_id", DEFAULT_DOWNLOAD_ENGINE) ?: DEFAULT_DOWNLOAD_ENGINE
+        get() = prefs.getString("download_engine_id", null)
+            ?: DEFAULT_DOWNLOAD_ENGINE
         set(value) {
             prefs.edit().putString("download_engine_id", value).apply()
         }
@@ -335,13 +336,13 @@ class SettingsRepository(context: Context) {
         }
 
     /**
-     * 吞吐自适应（默认开）：先从用户线程数起跑，再按实测总吞吐向下收敛。
+     * 吞吐自适应（默认关）：开启后先从用户线程数起跑，再按实测总吞吐向下收敛。
      *
-     * 不是“关掉自适应换速度”，而是“自适应必须从用户设定的并发上限开始测量”；
-     * 这样短文件也能立刻拿到高并发，聚合限速时才收敛到更稳的档位。
+     * 网盘多为每连接限速，社区实测关闭后速度明显更高（3MB/s → 40MB/s 级别），
+     * 因此默认关闭；仅在服务端总带宽封顶、想少开连接时手动开启。
      */
     var adaptiveConcurrency: Boolean
-        get() = prefs.getBoolean("adaptive_concurrency", true)
+        get() = prefs.getBoolean("adaptive_concurrency", false)
         set(value) {
             prefs.edit().putBoolean("adaptive_concurrency", value).apply()
         }
@@ -364,14 +365,13 @@ class SettingsRepository(context: Context) {
         }
 
     /**
-     * 背压连续失败阈值（默认 0 = 关闭）。
+     * 背压连续失败阈值（默认 3；0 = 关闭）。
      *
-     * 开启后，连续 N 个分片失败就把并发减半。**默认关闭是因为网盘 CDN 频繁 502/503**，
-     * 开了会让线程只降难升，这正是旧版"下到后面速度暴跌"的主因。
-     * 只有在服务端确实因为并发过高而限流时才该打开。
+     * 连续 N 个分片收到 429/503 或失败时把并发减半，之后持续成功会自动恢复。
+     * 关闭后，服务端限流时引擎不会降并发，迅雷等平台会在 1 秒内被 503 打满。
      */
     var backpressureFailures: Int
-        get() = prefs.getInt("backpressure_failures", 0)
+        get() = prefs.getInt("backpressure_failures", 3)
         set(value) {
             prefs.edit().putInt("backpressure_failures", value.coerceIn(0, 16)).apply()
         }
@@ -389,12 +389,12 @@ class SettingsRepository(context: Context) {
         }
 
     /**
-     * 停滞多久断开该连接（毫秒，默认 45000；0 = 关闭）。
+     * 停滞多久断开该连接（毫秒，默认 30000；0 = 关闭）。
      *
      * 服务端接受连接却不发数据时，没有它就要一路等到读超时（默认 30 秒）。
      */
     var stallTimeoutMs: Long
-        get() = prefs.getLong("stall_timeout_ms", 45_000L)
+        get() = prefs.getLong("stall_timeout_ms", 30_000L)
         set(value) {
             prefs.edit().putLong("stall_timeout_ms", value.coerceIn(0L, 300_000L)).apply()
         }
@@ -524,29 +524,76 @@ class SettingsRepository(context: Context) {
             prefs.edit().putString("engine_user_agent", value.trim()).apply()
         }
 
-    /**
-     * HTTP 版本策略（0=AUTO / 1=强制 HTTP/1.1 / 2=允许 HTTP/2）。
-     *
-     * 与「强制 HTTP/1.1」布尔开关的关系：那个开关是旧接口，只覆盖分片链路；
-     * 本项是引擎的完整三态策略，语义更细（AUTO 会让探测与单流回退走 h2，
-     * 而分片并发仍走 h1）。**本项优先于布尔开关**。
-     */
+    /** 0=自动，1=HTTP/1.1，2=允许 HTTP/2，3=原生核心优先 HTTP/3。 */
     var engineHttpVersionPolicy: Int
         get() = prefs.getInt("engine_http_version_policy", 0)
         set(value) {
-            prefs.edit().putInt("engine_http_version_policy", value.coerceIn(0, 2)).apply()
+            prefs.edit().putInt("engine_http_version_policy", value.coerceIn(0, 3)).apply()
+        }
+
+    /** 记住上次使用的 WebDAV 同步地址与用户名（不存密码/口令）。 */
+    var webdavUrl: String
+        get() = prefs.getString("webdav_url", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("webdav_url", value.trim()).apply()
+        }
+
+    var webdavUser: String
+        get() = prefs.getString("webdav_user", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("webdav_user", value.trim()).apply()
+        }
+
+    /** 推送任务到局域网 PC 云取的地址（如 http://192.168.1.10:17890）与配对令牌。 */
+    var pcPushEndpoint: String
+        get() = prefs.getString("pc_push_endpoint", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("pc_push_endpoint", value.trim().trimEnd('/')).apply()
+        }
+
+    var pcPushToken: String
+        get() = prefs.getString("pc_push_token", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("pc_push_token", value.trim()).apply()
+        }
+
+    /** 是否启用分网盘默认安全并发上限（仅作默认兜底，用户可随时关闭或按单网盘覆盖）。 */
+    var providerSafeCapEnabled: Boolean
+        get() = prefs.getBoolean("provider_safe_cap_enabled", true)
+        set(value) {
+            prefs.edit().putBoolean("provider_safe_cap_enabled", value).apply()
+        }
+
+    /** 按网盘自定义的并发线程覆盖表（0 = 跟随全局，>0 = 指定上限，缺省 = 使用默认安全上限）。 */
+    var providerThreadOverrides: Map<String, Int>
+        get() = com.yunget.app.data.download.ProviderDownloadPolicy.decodeOverrides(
+            prefs.getString("provider_thread_overrides", "")
+        )
+        set(value) {
+            prefs.edit().putString(
+                "provider_thread_overrides",
+                com.yunget.app.data.download.ProviderDownloadPolicy.encodeOverrides(value),
+            ).apply()
+        }
+
+    /** 已读的分网盘并发策略说明弹窗版本号（升级说明变更后仅弹一次）。 */
+    var providerConcurrencyNoticeAckVersion: Int
+        get() = prefs.getInt("provider_concurrency_notice_ack_version", 0)
+        set(value) {
+            prefs.edit().putInt("provider_concurrency_notice_ack_version", value).apply()
         }
 
     companion object {
         const val DEFAULT_DOWNLOAD_THREADS = 16
 
         /**
-         * 线程数上限 = 引擎（TurboDL `maxConnectionsPerTask`）支持的最大值 256。
+         * 512 档只用于原生 HTTP。兼容下载器保留 256 上限。
          *
          * 以前这里写死 128，等于主动放弃一半并发。注意网盘服务端普遍有风控：
          * 拉满不会更快，反而更容易被限速 —— 默认仍是 16。
          */
-        const val MAX_DOWNLOAD_THREADS = 256
+        const val MAX_DOWNLOAD_THREADS = 512
+        const val COMPAT_DOWNLOAD_THREADS = 256
         const val DEFAULT_MAX_CONCURRENT_DOWNLOADS = 1
         const val DEFAULT_DOWNLOAD_RETRY_COUNT = 3
 
@@ -593,4 +640,29 @@ class SettingsRepository(context: Context) {
     var downloadDebug: Boolean
         get() = prefs.getBoolean("download_debug", false)
         set(value) { prefs.edit().putBoolean("download_debug", value).apply() }
+
+    /** 原生引擎 SFTP 默认用户名（URL 未携带 userInfo 时使用）。 */
+    var sftpUsername: String
+        get() = prefs.getString("sftp_username", "") ?: ""
+        set(value) { prefs.edit().putString("sftp_username", value.trim()).apply() }
+
+    /** 原生引擎 SFTP 默认密码。 */
+    var sftpPassword: String
+        get() = prefs.getString("sftp_password", "") ?: ""
+        set(value) { prefs.edit().putString("sftp_password", value).apply() }
+
+    /** 原生引擎 SFTP known_hosts 路径（主机密钥校验）。 */
+    var sftpKnownHosts: String
+        get() = prefs.getString("sftp_known_hosts", "") ?: ""
+        set(value) { prefs.edit().putString("sftp_known_hosts", value.trim()).apply() }
+
+    /** 原生引擎 SFTP 公钥路径（可选）。 */
+    var sftpPublicKey: String
+        get() = prefs.getString("sftp_public_key", "") ?: ""
+        set(value) { prefs.edit().putString("sftp_public_key", value.trim()).apply() }
+
+    /** 原生引擎 SFTP 私钥路径（可选）。 */
+    var sftpPrivateKey: String
+        get() = prefs.getString("sftp_private_key", "") ?: ""
+        set(value) { prefs.edit().putString("sftp_private_key", value.trim()).apply() }
 }

@@ -33,6 +33,7 @@ class YunGetApp : Application() {
         // 网络日志拦截器需要上下文（读「诊断模式」开关）。
         // 放在最前面：之后任何一次 apiClient() 都会带上它。
         com.yunget.app.data.network.HttpClients.appContext = this.applicationContext
+        com.yunget.app.util.DiagnosticRuntime.install(this.applicationContext)
         // 共享内核的两个出口：HTTP 客户端与日志。内核不依赖 Android，
         // 由这里把应用已配置好的网络栈与 logcat 装进去（内核默认是裸客户端/丢弃日志）。
         com.yunget.app.data.network.CoreHttp.install {
@@ -41,6 +42,15 @@ class YunGetApp : Application() {
         com.yunget.app.data.network.LanzouLog.install { msg ->
             android.util.Log.d("LanzouParse", msg)
         }
+        com.yunget.app.data.network.CoreLog.install(
+            onEvent = { cat, tag, summary -> com.yunget.app.util.DiagnosticLog.event(cat, tag, summary) },
+            onWarn = { cat, tag, summary -> com.yunget.app.util.DiagnosticLog.warn(cat, tag, summary) },
+            onError = { cat, tag, summary, _ -> com.yunget.app.util.DiagnosticLog.error(cat, tag, summary = summary) },
+        )
+        com.yunget.app.data.network.CoreDeviceIds.installPan123LoginUuid {
+            com.yunget.app.data.network.Pan123DeviceId.value()
+        }
+        com.yunget.app.data.network.video.HeadlessWebView.install(this)
         // 结构化诊断日志的落盘装配（滚动文件 + 后台写线程）。
         // 默认关闭，由设置里的「诊断模式」打开 —— 开启后所有出站请求、
         // WebView 事件、数据库操作都会留痕。
@@ -48,7 +58,11 @@ class YunGetApp : Application() {
         com.yunget.app.data.analytics.AnonymousAnalytics.initialize(this)
         com.yunget.app.data.analytics.AnonymousAnalytics.track("app_open")
         // 迅雷动态设备指纹：首次启动生成并持久化（开源分发后每台设备独立指纹）
-        com.yunget.app.data.network.XunleiDeviceFingerprint.init(this)
+        com.yunget.app.data.network.XunleiDeviceFingerprint.init(
+            com.yunget.app.data.network.AndroidXunleiDeviceFingerprintStore(this)
+        )
+        // 139 口令 XML 设备信息：向共享内核注入 Android 系统信息与持久化安装 ID
+        com.yunget.app.data.network.AndroidC139DeviceInfo.install(this)
         // 本机密钥失效自愈：必须在**任何**凭证读写之前装配。改锁屏密码/指纹会让 Android Keystore
         // 里的密钥被系统永久作废（KeyPermanentlyInvalidatedException / Key not found / Invalid
         // key blob 三种形态）。装配后这类事件只会记下「登录态已失效」的一次性提示，

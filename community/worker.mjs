@@ -1,7 +1,7 @@
 import {createAdminVerifier} from './auth.mjs';
 import {html, style, script} from './web.mjs';
 import {analyticsHtml, analyticsScript, analyticsStyle} from './analytics.mjs';
-import {analyticsEvents, analyticsProperties, readAnalytics} from './analytics-data.mjs';
+import {ANALYTICS_MAX_DAYS, queryAnalyticsEngine, writeAnalyticsBatch} from './analytics-data.mjs';
 import {consumeVerification, issueVerification, scopeForPath, verificationConfig, VerificationError} from './verification.mjs';
 import {createAccounts} from './accounts.mjs';
 import {createSocial} from './social.mjs';
@@ -84,6 +84,17 @@ async function rate(request, env, action, limit, seconds) {
   const now = stamp();
   const identifier = await hash(`${new URL(env.PUBLIC_ORIGIN).host}:${request.headers.get('CF-Connecting-IP') || 'unknown'}:${Math.floor(now / 86400)}`);
   const key = `${action}:${identifier}:${Math.floor(now / seconds)}`;
+  const cache = env.RATE_CACHE || globalThis.caches?.default;
+  if (cache && typeof cache.match === 'function' && typeof cache.put === 'function') {
+    const cacheRequest = new Request(`https://${new URL(env.PUBLIC_ORIGIN).host}/__rate/${encodeURIComponent(key)}`, {method: 'GET'});
+    const cached = await cache.match(cacheRequest);
+    const hits = Number(cached ? await cached.text() : 0) + 1;
+    if (hits > limit) fail(429, '提交过于频繁，请稍后再试');
+    await cache.put(cacheRequest, new Response(String(hits), {
+      headers: {'Content-Type': 'text/plain', 'Cache-Control': `max-age=${seconds}, immutable`},
+    }));
+    return;
+  }
   const row = await env.DB.prepare('INSERT INTO rate_limits(bucket,hits,expires_at) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits')
     .bind(key, now + seconds * 2).first();
   if (row.hits > limit) fail(429, '提交过于频繁，请稍后再试');
@@ -123,7 +134,7 @@ export function createHandler({fetchRemote = fetch, verifyAdmin = createAdminVer
       if (request.method === 'GET' && path === '/app.js') return secureResponse(script, 200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public,max-age=300'});
       if (request.method === 'GET' && path === '/analytics.css') return secureResponse(analyticsStyle, 200, {'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public,max-age=300'});
       if (request.method === 'GET' && path === '/analytics.js') return secureResponse(analyticsScript, 200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public,max-age=300'});
-      if (request.method === 'GET' && path === '/api/config') return secureResponse({verification: verificationConfig, version: '2.7.32'});
+      if (request.method === 'GET' && path === '/api/config') return secureResponse({verification: verificationConfig, version: '2.7.38'});
       if (request.method === 'GET' && path.startsWith('/verification/')) {
         if (!env.ASSETS) fail(503, '验证资源暂不可用');
         const resource = await env.ASSETS.fetch(request);
@@ -141,41 +152,20 @@ export function createHandler({fetchRemote = fetch, verifyAdmin = createAdminVer
         return secureResponse({items: results.map(row => ({...row, pinned: Boolean(row.pinned), important: Boolean(row.important)}))}, 200, {'Cache-Control': 'public,max-age=15'});
       }
       if (request.method === 'POST' && path === '/api/analytics') {
-        await rate(request, env, 'analytics-ip', 60, 3600);
-        if (!env.COMMUNITY_VERIFICATION_SECRET) fail(503, '统计服务暂不可用');
         const body = await readJson(request);
-        const installId = text(body.install_id, 64, 32);
-        if (!/^[a-f0-9-]{32,64}$/i.test(installId)) fail(422, '安装标识无效');
-        const installHash = await hmacHash(installId, env.COMMUNITY_VERIFICATION_SECRET);
-        await rate(request, env, `analytics-install-${installHash.slice(0, 24)}`, 400, 86400);
-        if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > 20) fail(422, '统计事件数量无效');
-        const statements = body.events.map((entry) => {
-          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) fail(422, '统计事件格式无效');
-          const eventId = text(entry.event_id, 64, 32);
-          if (!/^[a-f0-9-]{32,64}$/i.test(eventId)) fail(422, '统计事件标识无效');
-          const event = enumValue(entry.event, analyticsEvents);
-          const product = enumValue(entry.product || 'yunget', products);
-          const appVersion = text(entry.app_version || '', 32, 0);
-          const platform = enumValue(entry.platform || 'android', new Set(['android', 'jvm', 'other']));
-          if (appVersion && !/^\d+(?:\.\d+){2,3}$/.test(appVersion)) fail(422, '统计版本无效');
-          let props;
-          try { props = analyticsProperties(entry.properties); }
-          catch { fail(422, '统计属性值无效'); }
-          return env.DB.prepare(
-            'INSERT INTO analytics_events(event_id,install_hash,event,product,app_version,platform,properties,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING',
-          ).bind(eventId, installHash, event, product, appVersion, platform, props, stamp());
-        });
-        const results = await env.DB.batch(statements);
-        const accepted = results.reduce((sum, result) => sum + Number(result.meta?.changes || 0), 0);
-        return secureResponse({accepted}, 202);
+        const installId = typeof body?.install_id === 'string' ? body.install_id.trim() : '';
+        if (!installId || installId.length > 128) fail(422, '安装标识无效');
+        const installHash = (await hash(`analytics:${env.COMMUNITY_VERIFICATION_SECRET || env.PUBLIC_ORIGIN}:${installId}`)).slice(0, 24);
+        const accepted = writeAnalyticsBatch(env.ANALYTICS, installHash, body?.events);
+        return secureResponse({accepted, provider: 'cloudflare-analytics-engine'}, 202);
       }
       if (request.method === 'GET' && path === '/admin/api/session') return secureResponse({developer: true});
       if (request.method === 'GET' && path === '/admin/api/analytics') {
-        const rawDays = Number(url.searchParams.get('days') || 30);
-        if (!Number.isInteger(rawDays) || rawDays < 1 || rawDays > 90) fail(422, '统计周期无效');
+        const rawDays = Number(url.searchParams.get('days') || 7);
+        if (!Number.isInteger(rawDays) || rawDays < 1 || rawDays > ANALYTICS_MAX_DAYS) fail(422, '统计周期无效');
         const version = url.searchParams.get('version') || undefined;
-        if (version && !/^\d+(?:\.\d+){2,3}$/.test(version)) fail(422, '版本筛选无效');
-        return secureResponse(await readAnalytics(env.DB, {days: rawDays, version}));
+        if (version && !/^\d+(?:\.\d+){2,3}(?:-[A-Za-z0-9.]+)?$/.test(version)) fail(422, '版本筛选无效');
+        return secureResponse(await queryAnalyticsEngine(env, fetchRemote, {days: rawDays, version}));
       }
       const owner = await session(request, env);
       if (request.method === 'GET' && path === '/api/session') return await accounts.who(request, env, owner);
@@ -309,11 +299,11 @@ export function createHandler({fetchRemote = fetch, verifyAdmin = createAdminVer
 }
 
 export default {fetch: createHandler(), async scheduled(_controller, env) {
+  const now = stamp();
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(stamp()),
-    env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<?').bind(stamp()),
-    env.DB.prepare('DELETE FROM used_verifications WHERE expires_at<?').bind(stamp()),
-    env.DB.prepare('DELETE FROM messages WHERE created_at<?').bind(stamp() - 30 * 86400),
-    env.DB.prepare('DELETE FROM analytics_events WHERE created_at<?').bind(stamp() - 180 * 86400),
+    env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now),
+    env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<?').bind(now),
+    env.DB.prepare('DELETE FROM used_verifications WHERE expires_at<?').bind(now),
+    env.DB.prepare('DELETE FROM messages WHERE created_at<?').bind(now - 30 * 86400),
   ]);
 }};

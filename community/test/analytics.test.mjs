@@ -1,82 +1,81 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DatabaseSync} from 'node:sqlite';
-import {readFileSync} from 'node:fs';
 import {createHandler} from '../worker.mjs';
 
-function fixture() {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
-  const db = {
-    prepare(sql) {
-      let args = [];
-      return {
-        bind(...values) { args = values; return this; },
-        async first() { return sqlite.prepare(sql).get(...args) ?? null; },
-        async all() { return {results: sqlite.prepare(sql).all(...args)}; },
-        async run() { return {meta: {changes: Number(sqlite.prepare(sql).run(...args).changes)}}; },
-      };
+function analyticsEngineEnv(extra = {}) {
+  let d1Touches = 0;
+  const points = [];
+  return {
+    env: {
+      DB: {
+        prepare() { d1Touches += 1; throw new Error('analytics endpoint must never touch D1'); },
+        batch() { d1Touches += 1; throw new Error('analytics endpoint must never touch D1'); },
+      },
+      ANALYTICS: {
+        writeDataPoint(dp) { points.push(dp); },
+      },
+      PUBLIC_ORIGIN: 'https://community.example.com',
+      COMMUNITY_VERIFICATION_SECRET: 'synthetic-analytics-test-secret-not-used-in-production',
+      ...extra,
     },
-    async batch(statements) { return Promise.all(statements.map(statement => statement.run())); },
+    touches: () => d1Touches,
+    points: () => points,
   };
-  const env = {DB: db, PUBLIC_ORIGIN: 'https://community.example.com', COMMUNITY_VERIFICATION_SECRET: 'synthetic-analytics-test-secret-not-used-in-production'};
-  const handle = createHandler({verifyAdmin: async () => ({developer: true})});
-  let seq = 0;
-  const seed = (event, properties = {}, stamp = Math.floor(Date.now() / 1000)) => {
-    sqlite.prepare('INSERT INTO analytics_events VALUES(?,?,?,?,?,?,?,?)')
-      .run(`event-${++seq}`, 'synthetic-install', event, 'yunget', '2.7.31', 'android', JSON.stringify(properties), stamp);
-  };
-  return {sqlite, env, handle, seed};
 }
 
-test('dashboard separates reports from success probability and counts affected installs', async () => {
-  const f = fixture();
-  try {
-    f.seed('download_started', {source: 'uc', engine: 'turbodl'});
-    f.seed('download_started', {source: 'uc', engine: 'turbodl'});
-    f.seed('download_started', {source: 'uc', engine: 'turbodl'});
-    f.seed('download_completed', {source: 'uc', engine: 'turbodl'});
-    f.seed('download_failed', {source: 'uc', engine: 'turbodl', error: 'timeout'});
-    f.seed('resolve_fail', {kind: 'share', error: 'auth'});
-    const response = await f.handle(new Request('https://community.example.com/admin/api/analytics?days=7'), f.env);
-    assert.equal(response.status, 200);
-    const data = await response.json();
-    assert.equal(data.summary.download_outcomes, 2);
-    assert.equal(data.summary.download_completion_share, 0.5);
-    assert.equal(data.summary.resolve_failures, 1);
-    assert.equal(data.errors.find(row => row.event === 'resolve_fail').source, 'unknown');
-    assert.equal(data.errors.find(row => row.error === 'timeout').installs, 1);
-    assert.equal(data.versions[0].installs, 1);
-    assert.match(data.methodology, /成功率/);
-  } finally { f.sqlite.close(); }
+test('POST /api/analytics writes to Workers Analytics Engine with zero D1 touches', async () => {
+  const setup = analyticsEngineEnv();
+  const handle = createHandler({verifyAdmin: async () => ({developer: true})});
+  const response = await handle(new Request('https://community.example.com/api/analytics', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-YunGet-Analytics': '1'},
+    body: JSON.stringify({
+      install_id: '10000000-0000-4000-8000-000000000001',
+      events: [
+        {event: 'app_open', app_version: '3.0.0-mygo.1', platform: 'windows', properties: {abi: 'amd64', ui_style: 'modern', occurrences: 2}},
+        {event: 'download_completed', app_version: '3.0.0-mygo.1', platform: 'android', properties: {source: 'quark', engine: 'turbodl', abi: 'arm64-v8a'}},
+        {event: 'invalid_event_name', app_version: '3.0.0-mygo.1', platform: 'android', properties: {}},
+      ],
+    }),
+  }), setup.env);
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), {accepted: 2, provider: 'cloudflare-analytics-engine'});
+  assert.equal(setup.touches(), 0);
+  assert.equal(setup.points().length, 2);
+  assert.equal(setup.points()[0].blobs[0], 'app_open');
+  assert.equal(setup.points()[0].doubles[0], 2);
+  assert.equal(setup.points()[1].blobs[3], 'quark');
 });
 
-test('daily chart uses the same Asia Shanghai calendar as its range', async () => {
-  const f = fixture();
-  try {
-    const now = new Date();
-    const shanghaiDay = new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
-    const earlyToday = Math.floor(Date.parse(shanghaiDay + 'T00:01:00+08:00') / 1000);
-    f.seed('app_open', {}, earlyToday);
-    const response = await f.handle(new Request('https://community.example.com/admin/api/analytics?days=1'), f.env);
-    const data = await response.json();
-    assert.equal(data.daily.length, 1);
-    assert.equal(data.daily[0].day, shanghaiDay);
-    assert.equal(data.timezone, 'Asia/Shanghai');
-  } finally { f.sqlite.close(); }
+test('GET /admin/api/analytics queries Analytics Engine SQL API without touching D1', async () => {
+  const setup = analyticsEngineEnv({CF_ACCOUNT_ID: 'acc-demo', CF_AE_TOKEN: 'tok-demo'});
+  let sqlCalls = 0;
+  const mockFetch = async () => {
+    sqlCalls += 1;
+    if (sqlCalls === 1) {
+      return new Response(JSON.stringify({data: [{events: 42, installs: 9, app_opens: 15, download_successes: 12, download_failures: 3}]}), {status: 200});
+    }
+    return new Response(JSON.stringify({data: []}), {status: 200});
+  };
+  const handle = createHandler({fetchRemote: mockFetch, verifyAdmin: async () => ({developer: true})});
+  const response = await handle(new Request('https://community.example.com/admin/api/analytics?days=30'), setup.env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.provider, 'cloudflare-analytics-engine');
+  assert.equal(body.days, 30);
+  assert.equal(body.summary.events, 42);
+  assert.equal(body.summary.installs, 9);
+  assert.equal(body.summary.download_outcomes, 15);
+  assert.equal(setup.touches(), 0);
 });
 
-test('ingestion rejects private-looking values even under an allowed property key', async () => {
-  const f = fixture();
-  try {
-    const response = await f.handle(new Request('https://community.example.com/api/analytics', {
-      method: 'POST', headers: {'Content-Type': 'application/json', 'X-YunGet-Analytics': '1'},
-      body: JSON.stringify({install_id: '10000000-0000-4000-8000-000000000001', events: [{
-        event_id: '20000000-0000-4000-8000-000000000001', event: 'download_failed', app_version: '2.7.31',
-        properties: {source: 'https://example.invalid/private?token=synthetic'},
-      }]}),
-    }), f.env);
-    assert.equal(response.status, 422);
-    assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM analytics_events').get().n, 0);
-  } finally { f.sqlite.close(); }
+test('GET /admin/api/analytics degrades gracefully when SQL token is not configured yet', async () => {
+  const setup = analyticsEngineEnv();
+  const handle = createHandler({verifyAdmin: async () => ({developer: true})});
+  const response = await handle(new Request('https://community.example.com/admin/api/analytics?days=7'), setup.env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.provider, 'cloudflare-analytics-engine');
+  assert.match(body.methodology, /CF_AE_TOKEN/);
+  assert.equal(setup.touches(), 0);
 });

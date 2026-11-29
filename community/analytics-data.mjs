@@ -7,20 +7,24 @@ export const analyticsEvents = new Set([
 
 const words = values => new Set(values.split(' '));
 const properties = {
-  source: words('unknown other direct quark uc xunlei baidu pan123 c139 pan115 guangya ilanzou lanzou github douyin weibo xiaohongshu bilibili kuaishou acfun pixiv'),
-  engine: words('turbodl legacy aria2 gopeed other unknown'),
-  error: words('unknown auth gone rate_limited checksum storage timeout cancelled network other tls range short_read html permission processing'),
-  kind: words('unknown share command github direct video other'),
+  source: words('unknown other direct quark uc xunlei baidu pan123 c139 pan115 guangya ilanzou lanzou feijipan ctfile github douyin weibo xiaohongshu xhs bilibili kuaishou acfun pixiv magnet'),
+  engine: words('turbodl mygo-fallback legacy aria2 gopeed other unknown'),
+  error: words('unknown auth gone rate_limited checksum storage timeout cancelled network other tls range short_read html permission processing http_401 http_403 http_404 http_410'),
+  kind: words('unknown share command github direct video magnet other'),
   result: words('success failed cancelled unknown'),
-  abi: new Set(['arm64' + '-v8a', 'armeabi' + '-v7a', 'x86', 'x86_64', 'unknown']),
+  abi: new Set(['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64', 'amd64', 'arm64', 'unknown']),
   size_bucket: words('unknown <1MiB 1-10MiB 10-50MiB 50-100MiB 100-512MiB 512MiB-1GiB >=1GiB'),
   duration_bucket: words('unknown <5s 5-30s 30-120s 2-10m 10-60m >=1h'),
-  connections_bucket: words('unknown 1 2-4 5-8 9-16 17-32 33-64 65-128 129-256'),
+  connections_bucket: words('unknown 1 2-4 5-8 9-16 17-32 33-64 65-128 129-256 257-512'),
   ui_style: words('classic modern'),
   theme: words('light dark system'),
   file_kind: words('apk video audio image archive other unknown'),
   stage: words('unknown queued probing transferring verifying finalizing network processing saving save_failed saved'),
 };
+
+export const ANALYTICS_PLATFORMS = words('android windows darwin linux unknown');
+export const ANALYTICS_DATASET = 'yunget_analytics';
+export const ANALYTICS_MAX_DAYS = 90;
 
 export function analyticsProperties(value) {
   if (value === undefined) return '{}';
@@ -32,6 +36,7 @@ export function analyticsProperties(value) {
     if (key === 'api' && Number.isInteger(raw) && raw >= 24 && raw <= 100) clean[key] = raw;
     else if (key === 'schema_version' && raw === 2) clean[key] = raw;
     else if (key === 'http_status' && Number.isInteger(raw) && raw >= 400 && raw <= 699) clean[key] = raw;
+    else if (key === 'occurrences' && Number.isInteger(raw) && raw >= 1 && raw <= 1000) clean[key] = raw;
     else if (key === 'is_guest' && typeof raw === 'boolean') clean[key] = raw;
     else if (Object.hasOwn(properties, key) && typeof raw === 'string' && properties[key].has(raw)) clean[key] = raw;
     else throw new Error('统计属性值无效');
@@ -39,47 +44,48 @@ export function analyticsProperties(value) {
   return JSON.stringify(clean);
 }
 
-export async function readAnalytics(db, {days = 30, version, now = Math.floor(Date.now() / 1000)} = {}) {
+export async function readAnalytics(db, {days = 7, version, now = Math.floor(Date.now() / 1000)} = {}) {
   const offset = 8 * 3600;
   const since = Math.floor((now + offset) / 86400) * 86400 - offset - (days - 1) * 86400;
+  const weight = "COALESCE(json_extract(properties,'$.occurrences'),1)";
   const clause = 'created_at>=? AND created_at<=?' + (version ? ' AND app_version=?' : '');
   const params = version ? [since, now, version] : [since, now];
   const all = async sql => (await db.prepare(sql).bind(...params).all()).results;
   const [summaryRow, sparseDays, versions, events, errors, engines, sources] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) AS events,COUNT(DISTINCT install_hash) AS installs,
-      COALESCE(SUM(event='app_open'),0) AS app_opens,
-      COALESCE(SUM(event='resolve_start'),0) AS resolve_starts,
-      COALESCE(SUM(event='resolve_success'),0) AS resolve_successes,
-      COALESCE(SUM(event='resolve_fail'),0) AS resolve_failures,
-      COALESCE(SUM(event='download_started'),0) AS download_starts,
-      COALESCE(SUM(event='download_resumed'),0) AS download_resumes,
-      COALESCE(SUM(event='download_completed'),0) AS download_successes,
-      COALESCE(SUM(event='download_failed' AND COALESCE(json_extract(properties,'$.error'),'')<>'cancelled'),0) AS download_failures,
-      COALESCE(SUM(event='download_cancelled' OR (event='download_failed' AND json_extract(properties,'$.error')='cancelled')),0) AS cancellations,
-      COALESCE(SUM(event='save_failed'),0) AS save_failures,
-      COALESCE(SUM(event='processing_failed'),0) AS processing_failures,
-      COALESCE(SUM(json_extract(properties,'$.schema_version')=2),0) AS v2_events
+    db.prepare(`SELECT COALESCE(SUM(${weight}),0) AS events,COUNT(DISTINCT install_hash) AS installs,
+      COALESCE(SUM(CASE WHEN event='app_open' THEN ${weight} ELSE 0 END),0) AS app_opens,
+      COALESCE(SUM(CASE WHEN event='resolve_start' THEN ${weight} ELSE 0 END),0) AS resolve_starts,
+      COALESCE(SUM(CASE WHEN event='resolve_success' THEN ${weight} ELSE 0 END),0) AS resolve_successes,
+      COALESCE(SUM(CASE WHEN event='resolve_fail' THEN ${weight} ELSE 0 END),0) AS resolve_failures,
+      COALESCE(SUM(CASE WHEN event='download_started' THEN ${weight} ELSE 0 END),0) AS download_starts,
+      COALESCE(SUM(CASE WHEN event='download_resumed' THEN ${weight} ELSE 0 END),0) AS download_resumes,
+      COALESCE(SUM(CASE WHEN event='download_completed' THEN ${weight} ELSE 0 END),0) AS download_successes,
+      COALESCE(SUM(CASE WHEN event='download_failed' AND COALESCE(json_extract(properties,'$.error'),'')<>'cancelled' THEN ${weight} ELSE 0 END),0) AS download_failures,
+      COALESCE(SUM(CASE WHEN event='download_cancelled' OR (event='download_failed' AND json_extract(properties,'$.error')='cancelled') THEN ${weight} ELSE 0 END),0) AS cancellations,
+      COALESCE(SUM(CASE WHEN event='save_failed' THEN ${weight} ELSE 0 END),0) AS save_failures,
+      COALESCE(SUM(CASE WHEN event='processing_failed' THEN ${weight} ELSE 0 END),0) AS processing_failures,
+      COALESCE(SUM(CASE WHEN json_extract(properties,'$.schema_version')=2 THEN ${weight} ELSE 0 END),0) AS v2_events
       FROM analytics_events WHERE ${clause}`).bind(...params).first(),
-    all(`SELECT date(created_at,'unixepoch','+8 hours') AS day, COUNT(DISTINCT install_hash) AS installs,COUNT(*) AS count
+    all(`SELECT date(created_at,'unixepoch','+8 hours') AS day, COUNT(DISTINCT install_hash) AS installs,SUM(${weight}) AS count
       FROM analytics_events WHERE ${clause} GROUP BY day ORDER BY day`),
-    all(`SELECT app_version,COUNT(DISTINCT install_hash) AS installs,COUNT(*) AS count
+    all(`SELECT app_version,COUNT(DISTINCT install_hash) AS installs,SUM(${weight}) AS count
       FROM analytics_events WHERE ${clause} GROUP BY app_version ORDER BY installs DESC LIMIT 20`),
-    all(`SELECT event,COUNT(*) AS count FROM analytics_events WHERE ${clause} GROUP BY event ORDER BY count DESC`),
+    all(`SELECT event,SUM(${weight}) AS count FROM analytics_events WHERE ${clause} GROUP BY event ORDER BY count DESC`),
     all(`SELECT event,COALESCE(json_extract(properties,'$.source'),'unknown') AS source,
       COALESCE(json_extract(properties,'$.engine'),'unknown') AS engine,
       COALESCE(json_extract(properties,'$.error'),'unknown') AS error,
       json_extract(properties,'$.http_status') AS http_status,
       COALESCE(json_extract(properties,'$.stage'),'unknown') AS stage,
-      COUNT(*) AS count,COUNT(DISTINCT install_hash) AS installs
+      SUM(${weight}) AS count,COUNT(DISTINCT install_hash) AS installs
       FROM analytics_events WHERE ${clause} AND event IN ('resolve_fail','download_failed','save_failed','processing_failed')
       AND COALESCE(json_extract(properties,'$.error'),'')<>'cancelled'
       GROUP BY event,source,engine,error,http_status,stage ORDER BY count DESC LIMIT 60`),
-    all(`SELECT COALESCE(json_extract(properties,'$.engine'),'unknown') AS engine,COUNT(*) AS count,
+    all(`SELECT COALESCE(json_extract(properties,'$.engine'),'unknown') AS engine,SUM(${weight}) AS count,
       COUNT(DISTINCT install_hash) AS installs FROM analytics_events WHERE ${clause}
       AND event IN ('download_queued','download_started','download_resumed')
       AND json_extract(properties,'$.engine') IS NOT NULL GROUP BY engine ORDER BY installs DESC LIMIT 12`),
     all(`SELECT COALESCE(json_extract(properties,'$.source'),'unknown') AS source,event,
-      COUNT(*) AS count,COUNT(DISTINCT install_hash) AS installs FROM analytics_events WHERE ${clause}
+      SUM(${weight}) AS count,COUNT(DISTINCT install_hash) AS installs FROM analytics_events WHERE ${clause}
       AND event IN ('download_completed','download_failed','resolve_fail','save_failed','processing_failed')
       GROUP BY source,event ORDER BY count DESC LIMIT 60`),
   ]);
@@ -93,6 +99,198 @@ export async function readAnalytics(db, {days = 30, version, now = Math.floor(Da
   });
   return {
     days, version: version || null, timezone: 'Asia/Shanghai', summary, daily, versions, events, errors, engines, sources,
-    methodology: '完成占比按已上报的完成/失败结果计算，排除取消；它不是文件下载成功率。开始次数含旧版恢复，事件接收日期不等于发生日期。2.7.31 缺少来源及精确错误码，未知项不补造。',
+    methodology: '完成占比按已上报的完成/失败结果计算，排除取消；它不是文件下载成功率。相邻且属性相同的匿名事件会合并为计数，原始匿名事件仅保留最近 7 天，统计按接收时间归日。2.7.31 缺少来源及精确错误码，未知项不补造。',
+  };
+}
+
+/**
+ * 将客户端批量事件写入 Cloudflare Workers Analytics Engine（零 D1 写入、免费 10 万点/天、保留 90 天）。
+ *
+ * 字段映射（blob1..blob10, double1..double2）：
+ * - index1: install_hash（匿名安装哈希）
+ * - blob1: event | blob2: app_version | blob3: platform | blob4: source
+ * - blob5: engine | blob6: error | blob7: stage | blob8: abi
+ * - blob9: install_hash（供 SQL API 统计独立安装数）| blob10: ui_style
+ * - double1: occurrences（客户端合并计数权重 1..1000）| double2: http_status（0 或 400..699）
+ */
+export function writeAnalyticsBatch(analyticsBinding, installHash, rawEvents) {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return 0;
+  if (!analyticsBinding || typeof analyticsBinding.writeDataPoint !== 'function') return 0;
+  const maxBatch = Math.min(rawEvents.length, 50);
+  let accepted = 0;
+  for (let i = 0; i < maxBatch; i++) {
+    const item = rawEvents[i];
+    if (!item || typeof item !== 'object') continue;
+    const eventName = typeof item.event === 'string' ? item.event.trim() : '';
+    if (!analyticsEvents.has(eventName)) continue;
+    const rawVer = typeof item.app_version === 'string' ? item.app_version.trim() : '';
+    const appVersion = /^[0-9A-Za-z._-]{1,32}$/.test(rawVer) ? rawVer : 'unknown';
+    const rawPlat = typeof item.platform === 'string' ? item.platform.trim().toLowerCase() : 'unknown';
+    const platform = ANALYTICS_PLATFORMS.has(rawPlat) ? rawPlat : 'unknown';
+    let cleanProps = {};
+    try {
+      cleanProps = JSON.parse(analyticsProperties(item.properties));
+    } catch {
+      continue;
+    }
+    const occurrences = Number.isInteger(cleanProps.occurrences) ? cleanProps.occurrences : 1;
+    const httpStatus = Number.isInteger(cleanProps.http_status) ? cleanProps.http_status : 0;
+    analyticsBinding.writeDataPoint({
+      indexes: [String(installHash).slice(0, 32)],
+      blobs: [
+        eventName,
+        appVersion,
+        platform,
+        String(cleanProps.source || 'unknown'),
+        String(cleanProps.engine || 'unknown'),
+        String(cleanProps.error || ''),
+        String(cleanProps.stage || 'unknown'),
+        String(cleanProps.abi || 'unknown'),
+        String(installHash).slice(0, 32),
+        String(cleanProps.ui_style || 'modern'),
+      ],
+      doubles: [occurrences, httpStatus],
+    });
+    accepted += 1;
+  }
+  return accepted;
+}
+
+function sqlLiteral(s) {
+  return `'${String(s).replace(/'/g, "''")}'`;
+}
+
+function emptyAnalyticsPayload(days, version, methodology) {
+  const offset = 8 * 3600;
+  const now = Math.floor(Date.now() / 1000);
+  const since = Math.floor((now + offset) / 86400) * 86400 - offset - (days - 1) * 86400;
+  const daily = Array.from({length: days}, (_, i) => ({
+    day: new Date((since + i * 86400 + offset) * 1000).toISOString().slice(0, 10),
+    installs: 0,
+    count: 0,
+  }));
+  return {
+    days,
+    version: version || null,
+    timezone: 'Asia/Shanghai',
+    provider: 'cloudflare-analytics-engine',
+    summary: {
+      events: 0, installs: 0, app_opens: 0,
+      resolve_starts: 0, resolve_successes: 0, resolve_failures: 0,
+      download_starts: 0, download_resumes: 0, download_successes: 0,
+      download_failures: 0, cancellations: 0, save_failures: 0,
+      processing_failures: 0, download_outcomes: 0, download_completion_share: null,
+    },
+    daily, versions: [], events: [], errors: [], engines: [], sources: [],
+    methodology,
+  };
+}
+
+/**
+ * 通过 Cloudflare Analytics Engine SQL API 查询近 N 天统计（零 D1 读写）。
+ */
+export async function queryAnalyticsEngine(env, fetchRemote, {days = 7, version, now = Math.floor(Date.now() / 1000)} = {}) {
+  const dataset = (env && env.ANALYTICS_DATASET) || ANALYTICS_DATASET;
+  const accountId = env && env.CF_ACCOUNT_ID ? String(env.CF_ACCOUNT_ID).trim() : '';
+  const token = env && env.CF_AE_TOKEN ? String(env.CF_AE_TOKEN).trim() : '';
+  if (!accountId || !token) {
+    return emptyAnalyticsPayload(
+      days,
+      version,
+      'Cloudflare Workers Analytics Engine 写入已启用（零 D1 消耗、90 天保留）。如需在开发者后台实时查看聚合看板，请为 Worker 配置 CF_ACCOUNT_ID 与只读 CF_AE_TOKEN（Account Analytics Read 权限）。',
+    );
+  }
+  const sqlEndpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/analytics_engine/sql`;
+  const runSql = async query => {
+    const resp = await fetchRemote(sqlEndpoint, {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain; charset=utf-8'},
+      body: query,
+    });
+    if (!resp.ok) throw new Error(`Analytics Engine SQL 返回 HTTP ${resp.status}`);
+    const payload = await resp.json();
+    return Array.isArray(payload.data) ? payload.data : [];
+  };
+  const where = `timestamp >= NOW() - INTERVAL '${days}' DAY` + (version ? ` AND blob2 = ${sqlLiteral(version)}` : '');
+  const w = `SUM(_sample_interval * double1)`;
+  const [summaryRows, dayRows, versionRows, eventRows, errorRows, engineRows, sourceRows] = await Promise.all([
+    runSql(`SELECT
+      ${w} AS events,
+      COUNT(DISTINCT blob9) AS installs,
+      SUM(IF(blob1 = 'app_open', _sample_interval * double1, 0)) AS app_opens,
+      SUM(IF(blob1 = 'resolve_start', _sample_interval * double1, 0)) AS resolve_starts,
+      SUM(IF(blob1 = 'resolve_success', _sample_interval * double1, 0)) AS resolve_successes,
+      SUM(IF(blob1 = 'resolve_fail', _sample_interval * double1, 0)) AS resolve_failures,
+      SUM(IF(blob1 = 'download_started', _sample_interval * double1, 0)) AS download_starts,
+      SUM(IF(blob1 = 'download_resumed', _sample_interval * double1, 0)) AS download_resumes,
+      SUM(IF(blob1 = 'download_completed', _sample_interval * double1, 0)) AS download_successes,
+      SUM(IF(blob1 = 'download_failed' AND blob6 != 'cancelled', _sample_interval * double1, 0)) AS download_failures,
+      SUM(IF(blob1 = 'download_cancelled' OR (blob1 = 'download_failed' AND blob6 = 'cancelled'), _sample_interval * double1, 0)) AS cancellations,
+      SUM(IF(blob1 = 'save_failed', _sample_interval * double1, 0)) AS save_failures,
+      SUM(IF(blob1 = 'processing_failed', _sample_interval * double1, 0)) AS processing_failures
+      FROM ${dataset} WHERE ${where} FORMAT JSON`),
+    runSql(`SELECT toDate(timestamp + INTERVAL '8' HOUR) AS day, COUNT(DISTINCT blob9) AS installs, ${w} AS count
+      FROM ${dataset} WHERE ${where} GROUP BY day ORDER BY day FORMAT JSON`),
+    runSql(`SELECT blob2 AS app_version, COUNT(DISTINCT blob9) AS installs, ${w} AS count
+      FROM ${dataset} WHERE ${where} GROUP BY app_version ORDER BY installs DESC LIMIT 20 FORMAT JSON`),
+    runSql(`SELECT blob1 AS event, ${w} AS count
+      FROM ${dataset} WHERE ${where} GROUP BY event ORDER BY count DESC FORMAT JSON`),
+    runSql(`SELECT blob1 AS event, blob4 AS source, blob5 AS engine, blob6 AS error, MAX(double2) AS http_status, blob7 AS stage,
+      ${w} AS count, COUNT(DISTINCT blob9) AS installs
+      FROM ${dataset} WHERE ${where} AND blob1 IN ('resolve_fail','download_failed','save_failed','processing_failed') AND blob6 != 'cancelled'
+      GROUP BY event, source, engine, error, stage ORDER BY count DESC LIMIT 60 FORMAT JSON`),
+    runSql(`SELECT blob5 AS engine, ${w} AS count, COUNT(DISTINCT blob9) AS installs
+      FROM ${dataset} WHERE ${where} AND blob1 IN ('download_queued','download_started','download_resumed')
+      GROUP BY engine ORDER BY installs DESC LIMIT 12 FORMAT JSON`),
+    runSql(`SELECT blob4 AS source, blob1 AS event, ${w} AS count, COUNT(DISTINCT blob9) AS installs
+      FROM ${dataset} WHERE ${where} AND blob1 IN ('download_completed','download_failed','resolve_fail','save_failed','processing_failed')
+      GROUP BY source, event ORDER BY count DESC LIMIT 60 FORMAT JSON`),
+  ]);
+
+  const rawSummary = summaryRows[0] || {};
+  const num = v => Math.round(Number(v || 0));
+  const summary = {
+    events: num(rawSummary.events),
+    installs: num(rawSummary.installs),
+    app_opens: num(rawSummary.app_opens),
+    resolve_starts: num(rawSummary.resolve_starts),
+    resolve_successes: num(rawSummary.resolve_successes),
+    resolve_failures: num(rawSummary.resolve_failures),
+    download_starts: num(rawSummary.download_starts),
+    download_resumes: num(rawSummary.download_resumes),
+    download_successes: num(rawSummary.download_successes),
+    download_failures: num(rawSummary.download_failures),
+    cancellations: num(rawSummary.cancellations),
+    save_failures: num(rawSummary.save_failures),
+    processing_failures: num(rawSummary.processing_failures),
+  };
+  summary.download_outcomes = summary.download_successes + summary.download_failures;
+  summary.download_completion_share = summary.download_outcomes > 0 ? summary.download_successes / summary.download_outcomes : null;
+
+  const offset = 8 * 3600;
+  const since = Math.floor((now + offset) / 86400) * 86400 - offset - (days - 1) * 86400;
+  const dayMap = new Map(dayRows.map(r => [String(r.day).slice(0, 10), {day: String(r.day).slice(0, 10), installs: num(r.installs), count: num(r.count)}]));
+  const daily = Array.from({length: days}, (_, i) => {
+    const day = new Date((since + i * 86400 + offset) * 1000).toISOString().slice(0, 10);
+    return dayMap.get(day) || {day, installs: 0, count: 0};
+  });
+
+  return {
+    days,
+    version: version || null,
+    timezone: 'Asia/Shanghai',
+    provider: 'cloudflare-analytics-engine',
+    summary,
+    daily,
+    versions: versionRows.map(r => ({app_version: r.app_version, installs: num(r.installs), count: num(r.count)})),
+    events: eventRows.map(r => ({event: r.event, count: num(r.count)})),
+    errors: errorRows.map(r => ({
+      event: r.event, source: r.source, engine: r.engine, error: r.error || 'unknown',
+      http_status: num(r.http_status) > 0 ? num(r.http_status) : null,
+      stage: r.stage, count: num(r.count), installs: num(r.installs),
+    })),
+    engines: engineRows.map(r => ({engine: r.engine, count: num(r.count), installs: num(r.installs)})),
+    sources: sourceRows.map(r => ({source: r.source, event: r.event, count: num(r.count), installs: num(r.installs)})),
+    methodology: '由 Cloudflare Workers Analytics Engine 驱动（零 D1 写入、保留 90 天）。完成占比按已上报的完成/失败结果计算，排除取消；客户端同窗合并计数已自动还原权重。',
   };
 }

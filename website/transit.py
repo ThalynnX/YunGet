@@ -372,6 +372,16 @@ def download(facts: dict, href) -> str:
                 _button("下载", _edge(facts, asset["url"])),
             ]
         )
+    for asset in facts.get("win_installers") or []:
+        arch_rows.append(
+            [
+                f"<strong>Windows x64</strong><br><span class=\"mono small\">{esc(asset['name'])}</span>",
+                "Windows 10/11 64 位安装器（内置 TurboDL 原生引擎与完整桌面端能力）。",
+                _mb(asset["size"]),
+                f'<span class="mono small">{esc((asset.get("sha256") or "")[:16])}…</span>',
+                _button("下载", _edge(facts, asset["url"])),
+            ]
+        )
     release_rows = [
         [
             f'<span class="mono">{esc(item["tag"])}</span>'
@@ -390,6 +400,16 @@ def download(facts: dict, href) -> str:
         )
         if sha
         else ""
+    )
+    win_asset = facts.get("win_installer")
+    win_platform_row = (
+        [
+            "Windows",
+            _status("ready", "可下载"),
+            f'已提供 x64 安装包（{_mb(win_asset["size"])}），{_button("下载 MSI", _edge(facts, win_asset["url"]))}',
+        ]
+        if win_asset
+        else ["Windows", _status("planned", "规划中"), "尚无公开安装包。"]
     )
     return (
         _page_intro(
@@ -423,16 +443,31 @@ def download(facts: dict, href) -> str:
         )
         + _section(
             "平台状态",
-            "只有 Android 提供可下载构建。没有构建的平台不会显示可点击的下载按钮。",
+            "Android 提供正式版 APK；Windows 提供 x64 MSI 安装包。尚无构建的平台不显示下载按钮。",
             _timetable(
                 ["平台", "状态", "当前说明"],
                 [
                     ["Android", _status("ready", "可下载"), f"{esc(facts['min_sdk'])}；targetSdk {esc(facts['target_sdk'])}"],
-                    ["Windows", _status("planned", "规划中"), "尚无公开安装包。"],
+                    win_platform_row,
                     ["macOS", _status("planned", "规划中"), "尚无公开安装包。"],
                     ["Linux", _status("planned", "规划中"), "尚无公开安装包。"],
                 ],
             ),
+        )
+        + _section(
+            "浏览器链接助手",
+            "配合云取 Windows 桌面端自动拦截浏览器下载并嗅探网页音视频/直链资源。仅与本机 127.0.0.1 通信，不上传任何数据。",
+            '<div class="extension-offer">'
+            '<div><span class="status status-ready">Manifest V3 · v2.0</span>'
+            "<h3>云取链接助手</h3>"
+            "<p>自动拦截浏览器下载并携带 Cookie/Referer 交给云取 PC 满速下载，支持网页 HLS/DASH/视频/音频/附件资源嗅探与右键直接下载。</p></div>"
+            '<div class="extension-actions">'
+            '<a class="button button-primary" href="{ASSET:extensions/yunget-link-relay.zip}" download>'
+            "下载扩展 ZIP (v2.0)</a>"
+            '<a class="text-link" href="https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked">'
+            "查看加载未打包扩展的官方步骤</a>"
+            "</div></div>",
+            "extension",
         )
         + _section(
             "历史版本",

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ListItem
@@ -106,13 +107,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.yunget.app.data.backup.AuthBackupManager
 import com.yunget.app.data.backup.AuthCrypto
+import com.yunget.app.ui.components.WebDavBackupDialog
 import com.yunget.app.data.download.DownloadSaver
+import com.yunget.app.data.download.DownloadEngineRegistry
 import com.yunget.app.data.download.ThreadCountAdvice
 import com.yunget.app.data.network.HttpClients
 import com.yunget.app.data.plugin.PluginRepository
 import com.yunget.app.data.prefs.SettingsRepository
 import com.yunget.app.ui.theme.ThemeController
 import com.yunget.app.ui.theme.LocalUiMetrics
+import com.yunget.app.ui.components.SettingsSection
 import com.yunget.app.ui.theme.AppUiStyle
 import com.yunget.app.ui.theme.LocalAppUiStyle
 import com.yunget.app.ui.theme.accentText
@@ -141,7 +145,7 @@ private const val AUTO_DOH = "auto://best"
 
 
 
-/** 可选的最大下载线程数（引擎慢启动在 [4, 该值] 间动态爬升，最高 256 = 引擎上限） */
+/** 兼容下载器可用的并发上限档位。 */
 private val threadOptions = listOf(1, 2, 4, 8, 16, 32, 64, 128, 192, 256)
 
 /**
@@ -208,7 +212,9 @@ fun SettingsScreen(
     }
 
     val ui = LocalUiMetrics.current
+    val settingsListState = rememberLazyListState()
     var showThreadsDialog by remember { mutableStateOf(false) }
+    var showProviderConcurrencyDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     // 检查更新结果（非空时弹更新对话框）
     var updateRelease by remember { mutableStateOf<UpdateChecker.Release?>(null) }
@@ -217,6 +223,7 @@ fun SettingsScreen(
     // 网盘认证导入：加密文件内容（非空时弹解密密码框）
     var pendingImportContent by remember { mutableStateOf<String?>(null) }
     var showImportAuthDialog by remember { mutableStateOf(false) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
     // 本地状态：修改后立即刷新 UI，同时同步外部保存值
     var threads by remember { mutableStateOf(downloadThreads) }
     LaunchedEffect(downloadThreads) { threads = downloadThreads }
@@ -224,6 +231,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     // 下载保存目录（SAF）：本地状态驱动 UI 刷新，同时同步 SharedPreferences
     val settingsRepo = remember { SettingsRepository(context) }
+    var providerSafeCapEnabled by remember { mutableStateOf(settingsRepo.providerSafeCapEnabled) }
+    var providerThreadOverrides by remember { mutableStateOf(settingsRepo.providerThreadOverrides) }
     // 插件仓库：只用来给下面「插件」一行取已装/启用数量（插件页自己会再拿一份，各管各的）
     val pluginRepo = remember { PluginRepository(context) }
     var downloadDirUri by remember { mutableStateOf(settingsRepo.downloadDirUri) }
@@ -351,12 +360,36 @@ fun SettingsScreen(
         }
     }
 
+    // 引擎页是独立全屏页面。这里直接返回，避免设置页列表、弹窗和引擎页同时组合
+    // 在同一个页面容器里；部分机型会把后绘制的 Scaffold 裁掉或停在上一页动画中。
+    if (showDownloadEngine) {
+        DownloadEngineScreen(
+            onBack = {
+                showDownloadEngine = false
+                engineChoice = settingsRepo.downloadEngine
+            },
+            onOpenAnnouncement = {
+                showDownloadEngine = false
+                onAnnouncementClick()
+            }
+        )
+        return
+    }
+
+    if (showEngineAdvanced) {
+        EngineAdvancedScreen(onBack = { showEngineAdvanced = false }, modifier = modifier)
+        return
+    }
+
     val activeConns = activeConnectionsProvider()
+    val supports512 = ThreadCountAdvice.supports512(settingsRepo)
+    val shownThreads = if (supports512) threads else threads.coerceAtMost(SettingsRepository.COMPAT_DOWNLOAD_THREADS)
     Box(
         modifier = modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = settingsListState,
             modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
             contentPadding = PaddingValues(
                 start = ui.space(14.dp), end = ui.space(14.dp),
@@ -365,7 +398,19 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(ui.space(14.dp))
         ) {
             item(key = "download_overview") {
-                SettingsOverview(threads = threads, concurrent = maxConcurrent, isGopeed = engineChoice == SettingsRepository.ENGINE_GOPEED)
+                SettingsOverview(
+                    threads = shownThreads,
+                    concurrent = maxConcurrent,
+                    engineName = if (engineChoice == SettingsRepository.ENGINE_GOPEED) "Gopeed"
+                        else DownloadEngineRegistry.find(settingsRepo.downloadEngineId)?.displayName ?: "TurboDL",
+                    onEngine = { showDownloadEngine = true },
+                )
+            }
+            item(key = "settings_quick_actions") {
+                SettingsQuickActions(
+                    onTheme = onThemeClick,
+                    onLogs = onLogViewClick,
+                )
             }
             item(key = "settings_group_0") {
                 SettingsGroup(title = "下载任务", description = "保存位置、并发与速度") {
@@ -423,9 +468,9 @@ fun SettingsScreen(
                     SettingsItem(
                         icon = Icons.Outlined.Tune,
                         title = "最大下载线程数",
-                        valueText = if (activeConns != null) "$threads 条上限 · 当前 $activeConns 条" else "$threads 条连接",
+                        valueText = if (activeConns != null) "$shownThreads 条上限 · 当前 $activeConns 条" else "$shownThreads 条连接",
                         description = buildString {
-                            append(ThreadCountAdvice.describe(threads))
+                            append(ThreadCountAdvice.describe(shownThreads))
                             // 有任务在跑时，把"引擎实际用到多少"也说出来。
                             // 设定值与实际值不一致是**正常的**（引擎会按实测吞吐自行收敛），
                             // 但用户看不见就会以为没生效。
@@ -458,11 +503,16 @@ fun SettingsScreen(
                     SettingsItem(
                         icon = Icons.Outlined.Memory,
                         title = "下载引擎",
-                        valueText = if (engineChoice == SettingsRepository.ENGINE_GOPEED) "Gopeed" else "TurboDL",
+                        valueText = if (engineChoice == SettingsRepository.ENGINE_GOPEED) {
+                            "Gopeed"
+                        } else {
+                            DownloadEngineRegistry.find(settingsRepo.downloadEngineId)?.displayName ?: "TurboDL"
+                        },
                         description = if (engineChoice == SettingsRepository.ENGINE_GOPEED) {
                             "Gopeed · 磁力 / BT"
                         } else {
-                            "TurboDL · 自适应并发与断点续传"
+                            DownloadEngineRegistry.find(settingsRepo.downloadEngineId)?.description
+                                ?: "TurboDL · 自适应并发与断点续传"
                         },
                         onClick = { showDownloadEngine = true }
                     )
@@ -665,7 +715,14 @@ fun SettingsScreen(
                         description = "选择加密或明文的认证备份文件，恢复网盘登录",
                         onClick = { importLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
                     )
-                }
+                    SettingsDivider()
+                    SettingsItem(
+                        icon = Icons.Outlined.Backup,
+                        title = "WebDAV 加密备份",
+                        description = "在手机与电脑之间恢复网盘认证和下载设置",
+                        onClick = { showWebDavDialog = true }
+                    )
+                                    }
             }
             item(key = "settings_group_7") {
                 SettingsGroup(title = "帮助与反馈", description = "查看公告、定位问题与导出记录") {
@@ -1088,7 +1145,7 @@ fun SettingsScreen(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        text = ThreadCountAdvice.dialogNote(threads),
+                        text = ThreadCountAdvice.dialogNote(shownThreads, supports512),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1101,7 +1158,10 @@ fun SettingsScreen(
                             .heightIn(max = 320.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        threadOptions.chunked(threadColumns).forEach { rowValues ->
+                        val options = if (supports512) {
+                            threadOptions + SettingsRepository.MAX_DOWNLOAD_THREADS
+                        } else threadOptions
+                        options.chunked(threadColumns).forEach { rowValues ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1109,7 +1169,7 @@ fun SettingsScreen(
                                 rowValues.forEach { value ->
                                     RadioThreadRow(
                                         value = value,
-                                        threads = threads,
+                                        threads = shownThreads,
                                         onSelect = { v ->
                                             threads = v
                                             onThreadsChange(v)
@@ -1126,12 +1186,66 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showThreadsDialog = false }) { Text("取消") }
+                TextButton(onClick = {
+                    showThreadsDialog = false
+                    providerSafeCapEnabled = settingsRepo.providerSafeCapEnabled
+                    providerThreadOverrides = settingsRepo.providerThreadOverrides
+                    showProviderConcurrencyDialog = true
+                }) { Text("分网盘快捷调节") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showThreadsDialog = false }) { Text("关闭") }
             }
         )
     }
 
+    if (showProviderConcurrencyDialog) {
+        com.yunget.app.ui.components.ProviderConcurrencyQuickDialog(
+            globalConnections = shownThreads,
+            maxAllowedConnections = if (supports512) SettingsRepository.MAX_DOWNLOAD_THREADS else SettingsRepository.COMPAT_DOWNLOAD_THREADS,
+            safeCapEnabled = providerSafeCapEnabled,
+            overrides = providerThreadOverrides,
+            onSafeCapEnabledChange = { enabled ->
+                providerSafeCapEnabled = enabled
+                settingsRepo.providerSafeCapEnabled = enabled
+            },
+            onOverrideChange = { key, value ->
+                val next = providerThreadOverrides.toMutableMap()
+                if (value == null) next.remove(key) else next[key] = value
+                providerThreadOverrides = next
+                settingsRepo.providerThreadOverrides = next
+            },
+            onResetAll = {
+                providerSafeCapEnabled = true
+                providerThreadOverrides = emptyMap()
+                settingsRepo.providerSafeCapEnabled = true
+                settingsRepo.providerThreadOverrides = emptyMap()
+                SnackbarController.show("已恢复全部分网盘默认安全并发")
+            },
+            onDismiss = { showProviderConcurrencyDialog = false },
+        )
+    }
+
     // 导出网盘认证弹窗（AES 加密密码 + 导出范围）
+    if (showWebDavDialog) {
+        val bookmarkDao = remember(context) { com.yunget.app.data.db.AppDatabase.get(context).bookmarkDao() }
+        WebDavBackupDialog(
+            onDismiss = { showWebDavDialog = false },
+            exportSnapshot = {
+                com.yunget.app.data.backup.AndroidWebDavSync.exportSnapshot(backupManager, settingsRepo, bookmarkDao)
+            },
+            restoreSnapshot = { snapshot ->
+                com.yunget.app.data.backup.AndroidWebDavSync.restoreSnapshot(snapshot, backupManager, settingsRepo, bookmarkDao)
+            },
+            initialUrl = settingsRepo.webdavUrl,
+            initialUser = settingsRepo.webdavUser,
+            onRememberEndpoint = { u, usr ->
+                settingsRepo.webdavUrl = u
+                settingsRepo.webdavUser = usr
+            },
+        )
+    }
+
     if (showExportAuthDialog) {
         ExportAuthDialog(
             onDismiss = { showExportAuthDialog = false },
@@ -1493,25 +1607,6 @@ fun SettingsScreen(
         )
     }
 
-    // 下载引擎页：独立全屏页（两套下载器切换、导入内核、引擎启停与状态）。
-    // 返回时重新读一次设置，让上面那一行的副标题立刻反映新选择。
-    if (showEngineAdvanced) {
-        EngineAdvancedScreen(onBack = { showEngineAdvanced = false })
-    }
-
-    if (showDownloadEngine) {
-        DownloadEngineScreen(
-            onBack = {
-                showDownloadEngine = false
-                engineChoice = settingsRepo.downloadEngine
-            },
-            onOpenAnnouncement = {
-                showDownloadEngine = false
-                onAnnouncementClick()
-            }
-        )
-    }
-
     // 插件页：独立全屏页（JS 脚本的导入/启停/运行状态/详情/卸载）。
     // 副标题走的是仓库的 Flow，卸载与启停会自己反映到上面那一行，这里不必回读设置。
     if (showPlugins) {
@@ -1710,12 +1805,14 @@ private fun ImportAuthDialog(
 }
 
 @Composable
-private fun SettingsOverview(threads: Int, concurrent: Int, isGopeed: Boolean) {
+private fun SettingsOverview(threads: Int, concurrent: Int, engineName: String, onEngine: () -> Unit) {
     val ui = LocalUiMetrics.current
     Surface(
+        onClick = onEngine,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = ui.space(13.dp), vertical = ui.space(11.dp)),
@@ -1725,11 +1822,11 @@ private fun SettingsOverview(threads: Int, concurrent: Int, isGopeed: Boolean) {
             Surface(
                 modifier = Modifier.size(34.dp),
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.surface,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Outlined.Tune,
+                        Icons.Outlined.Memory,
                         contentDescription = null,
                         modifier = Modifier.size(19.dp),
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1738,18 +1835,56 @@ private fun SettingsOverview(threads: Int, concurrent: Int, isGopeed: Boolean) {
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    "下载策略",
-                    style = MaterialTheme.typography.titleSmall,
+                    engineName,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text("$concurrent 个任务 · $threads 连接/任务",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("并发 $concurrent 项 · 每项 $threads 连接",
+                    style = MaterialTheme.typography.bodySmall)
             }
+            Icon(Icons.Outlined.ChevronRight, contentDescription = null)
+        }
+    }
+}
+
+@Composable
+private fun SettingsQuickActions(
+    onTheme: () -> Unit,
+    onLogs: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsQuickAction(Icons.Outlined.Palette, "主题外观", onTheme, Modifier.weight(1f))
+        SettingsQuickAction(Icons.AutoMirrored.Outlined.ReceiptLong, "实时日志", onLogs, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SettingsQuickAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 62.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
             Text(
-                if (isGopeed) "Gopeed" else "TurboDL",
+                label,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.accentText,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
             )
         }
     }
@@ -1759,34 +1894,14 @@ private fun SettingsOverview(threads: Int, concurrent: Int, isGopeed: Boolean) {
 private fun SettingsGroup(
     title: String,
     description: String,
-    content: @Composable ColumnScope.() -> Unit
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val ui = LocalUiMetrics.current
-    Column(verticalArrangement = Arrangement.spacedBy(ui.space(8.dp))) {
-        Column(
-            modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (com.yunget.app.ui.theme.LocalShowSettingDescriptions.current) {
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Column(content = content) }
-    }
+    SettingsSection(
+        title,
+        description.takeIf { com.yunget.app.ui.theme.LocalShowSettingDescriptions.current },
+        LocalUiMetrics.current.space(8.dp),
+        content,
+    )
 }
 
 @Composable
@@ -1910,7 +2025,13 @@ internal fun SettingsPreviewContent() {
         contentPadding = PaddingValues(ui.space(14.dp)),
         verticalArrangement = Arrangement.spacedBy(ui.space(14.dp))
     ) {
-        item { SettingsOverview(threads = 16, concurrent = 3, isGopeed = false) }
+        item { SettingsOverview(threads = 16, concurrent = 3, engineName = "TurboDL", onEngine = {}) }
+        item {
+            SettingsQuickActions(
+                onTheme = {},
+                onLogs = {},
+            )
+        }
         item {
             SettingsGroup("下载任务", "保存位置、并发与速度") {
                 SettingsItem(Icons.Outlined.FolderOpen, "下载保存目录", "系统默认 Download", {}, valueText = "Download")

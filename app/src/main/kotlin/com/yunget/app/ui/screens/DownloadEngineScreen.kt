@@ -21,7 +21,6 @@ package com.yunget.app.ui.screens
 
 import android.Manifest
 import com.yunget.app.data.db.AppDatabase
-import com.yunget.app.data.download.Aria2KernelProvisioner
 import com.yunget.app.data.download.KernelCleanup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +33,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +68,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,16 +89,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.yunget.app.data.download.Aria2Executor
-import com.yunget.app.data.download.Aria2ProbeResult
 import com.yunget.app.data.download.DownloadEngineRegistry
 import com.yunget.app.data.download.EngineBuildInfo
+import com.yunget.app.data.download.NativePreviewRouting
 import com.yunget.app.data.gopeed.GopeedEngine
 import com.yunget.app.data.gopeed.KernelProvisioner
 import com.yunget.app.data.prefs.SettingsRepository
@@ -160,6 +164,7 @@ fun DownloadEngineScreen(
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val settings = remember { SettingsRepository(context) }
     val engineState by GopeedEngine.state.collectAsState()
@@ -172,37 +177,12 @@ fun DownloadEngineScreen(
         DownloadEngineRegistry.find(settings.downloadEngineId)?.id
             ?: DownloadEngineRegistry.default().id
     ) }
-    var aria2Result by remember { mutableStateOf<Aria2ProbeResult?>(null) }
-    var aria2Checking by remember { mutableStateOf(false) }
-    var aria2Installer by remember { mutableStateOf<java.io.File?>(null) }
-    var aria2DownloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var busy by remember { mutableStateOf(false) }
     var soBytes by remember { mutableStateOf(0L) }
     var engineVersion by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf<String?>(null) }
-    var aria2Installed by remember { mutableStateOf(false) }
     var showKernelRemoval by remember { mutableStateOf<String?>(null) }
-    val aria2UninstallLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        scope.launch {
-            val remains = withContext(Dispatchers.IO) {
-                Aria2Executor.refreshInstallation(context)
-                Aria2KernelProvisioner.isInstalled(context)
-            }
-            aria2Installed = remains
-            aria2Result = null
-            if (!remains) {
-                if (builtinImpl == "aria2") {
-                    settings.downloadEngineId = DownloadEngineRegistry.default().id
-                    builtinImpl = settings.downloadEngineId
-                }
-                notice = "aria2 可选内核已卸载，任务与已下载文件保留"
-            } else notice = "aria2 内核仍保留，未完成卸载"
-        }
-    }
-    LaunchedEffect(Unit) {
-        aria2Installed = withContext(Dispatchers.IO) { Aria2KernelProvisioner.isInstalled(context) }
-    }
 
 
     // 「所有文件访问」（Android 11+）与运行时存储权限（Android 10-）：从系统设置返回时要刷新
@@ -214,12 +194,6 @@ fun DownloadEngineScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch {
-                    aria2Installed = withContext(Dispatchers.IO) {
-                        Aria2Executor.refreshInstallation(context)
-                        Aria2KernelProvisioner.isInstalled(context)
-                    }
-                }
                 allFilesReady = PermissionState.allFilesAccessGranted()
                 legacyStorageReady = !PermissionState.engineStoragePermissionPending(context)
                 engineChoice = settings.downloadEngine
@@ -243,6 +217,15 @@ fun DownloadEngineScreen(
     val engineOn = engineChoice == SettingsRepository.ENGINE_GOPEED
     val installed = soBytes > 0L
     val running = engineState == GopeedEngine.State.RUNNING
+    val panePager = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = if (engineOn) 1 else 0,
+    ) { 2 }
+    LaunchedEffect(engineOn) {
+        val target = if (engineOn) 1 else 0
+        if (panePager.currentPage != target && !panePager.isScrollInProgress) {
+            panePager.animateScrollToPage(target)
+        }
+    }
 
     // 引擎只能按真实文件路径落盘 → 「切到 Gopeed」必须先拿到存储权限（Android 11+ 是系统设置里的
     // 「所有文件访问」，Android 10- 是运行时存储权限）。三个值提到这里算，是因为 chooseEngine() 的
@@ -407,12 +390,14 @@ fun DownloadEngineScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             // 本页不做自己的入场动画：它是由设置页那一行「长」出来的（容器变换），
             // 再叠一层淡入上移只会和形变打架。
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(
                     "下载引擎决定新任务由谁来执行，已存在的任务不受影响。",
                     style = MaterialTheme.typography.bodySmall,
@@ -420,18 +405,36 @@ fun DownloadEngineScreen(
                 )
 
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     )
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // ---------- 第 1 段：内置分片下载器 ----------
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        EnginePaneSwitcher(
+                            selected = panePager.currentPage,
+                            onSelect = { page ->
+                                if (!panePager.isScrollInProgress) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { panePager.animateScrollToPage(page) }
+                                }
+                            },
+                        )
+                        androidx.compose.foundation.pager.HorizontalPager(
+                            state = panePager,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            beyondViewportPageCount = 1,
+                        ) { pane ->
+                            when (pane) {
+                                0 -> Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    // ---------- 第 1 段：内置分片下载器 ----------
                             EngineSectionHeader(
                                 icon = Icons.Outlined.Download,
                                 title = "内置分片下载器",
@@ -445,13 +448,18 @@ fun DownloadEngineScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                "TurboDL ${EngineBuildInfo.TURBO_DL_VERSION} · Android 使用 " +
-                                    "${EngineBuildInfo.ANDROID_RUNTIME_LABEL} 稳定路径",
+                                "TurboDL ${EngineBuildInfo.TURBO_DL_VERSION} · ${EngineBuildInfo.ANDROID_RUNTIME_LABEL}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                            val protocols = remember { EngineBuildInfo.compiledNativeProtocols }
+                            if (protocols.isNotEmpty()) Text(
+                                protocols.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             TextButton(onClick = onOpenAnnouncement) {
-                                Text("查看 ${EngineBuildInfo.TURBO_DL_VERSION} 更新公告")
+                                Text("查看更新公告")
                             }
                             EngineActionButton(
                                 selected = !engineOn,
@@ -516,110 +524,32 @@ fun DownloadEngineScreen(
                                                     MaterialTheme.colorScheme.error
                                                 },
                                             )
-                                        }
-                                    }
-                                }
-
-                                Button(
-                                    onClick = {
-                                        busy = true
-                                        aria2DownloadJob = scope.launch {
-                                            try {
-                                                val apk = aria2Installer?.takeIf { it.isFile }
-                                                    ?: com.yunget.app.data.download.Aria2KernelProvisioner.download(
-                                                        context,
-                                                        onStatus = { status -> scope.launch { notice = status } },
-                                                    ) { done, total ->
-                                                        scope.launch { notice = "aria2 内核下载：${done * 100 / total}%" }
-                                                }
-                                                aria2Installer = apk
-                                                val opened = com.yunget.app.data.download.Aria2KernelProvisioner.install(context, apk)
-                                                notice = if (opened) "请完成系统安装，返回后检测 aria2 是否可用"
-                                                    else "请允许安装此来源的应用，返回后点击「安装已下载的 aria2 内核」"
-                                            } catch (error: Exception) {
-                                                if (error is kotlinx.coroutines.CancellationException) throw error
-                                                failure = error.message ?: "内核安装失败"
-                                            } finally { busy = false }
-                                        }
-                                    },
-                                    enabled = !busy && Aria2Executor.isSupportedAbi(),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text(if (busy) "正在获取内核…" else if (aria2Installer != null) "安装已下载的 aria2 内核" else "下载 / 更新 aria2 可选内核") }
-
-                                if (aria2DownloadJob?.isActive == true) {
-                                    TextButton(onClick = {
-                                        aria2DownloadJob?.cancel()
-                                        notice = "已取消 aria2 内核下载"
-                                    }) { Text("取消内核下载") }
-                                }
-
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        onClick = { showKernelRemoval = "aria2" },
-                                        enabled = !busy && !aria2Checking,
-                                    ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(if (aria2Installed) "卸载 aria2 内核" else "清理 aria2 安装包")
-                                    }
-                                }
-
-                                // aria2 可用性检测：先确认"这台设备能不能跑"再切过去，
-                                // 结果含确切失败原因（ENOENT / EACCES / ENOEXEC 语义完全不同）。
-                                Button(
-                                    onClick = {
-                                        aria2Checking = true
-                                        scope.launch {
-                                            val r = withContext(Dispatchers.IO) { Aria2Executor.probe(context) }
-                                            aria2Result = r
-                                            aria2Checking = false
-                                            // 落盘：让检测结果能随「导出日志」一起回传，
-                                            // 否则又是一次"我测了但你拿不到证据"
-                                            withContext(Dispatchers.IO) {
-                                                DiagLog.i(
-                                                    context, "aria2检测",
-                                                    if (r.available) "可用: ${r.detail}" else "不可用: ${r.detail}"
-                                                )
+                                            if (available) {
+                                                Spacer(Modifier.height(5.dp))
+                                                EngineCapabilityChips(engine.capabilities)
                                             }
                                         }
-                                    },
-                                    enabled = !aria2Checking,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(if (aria2Checking) "检测中…" else "检测 aria2 是否可用")
-                                }
-                                aria2Result?.let { r ->
-                                    Text(
-                                        text = if (r.available) "✅ 可用：${r.detail}" else "❌ 不可用：${r.detail}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (r.available) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.error
-                                    )
+                                    }
                                 }
 
                                 Text(
-                                    text = "只有 TurboDL 能下网盘：网盘取到的直链要带 Cookie / Referer / UA 等" +
-                                        "请求头才能下，aria2 与内置兼容引擎不走这条带头的路径，下网盘基本不可用；" +
-                                        "Gopeed 面向磁力 / BT。日常下载不必改动这一项。",
+                                    text = "已全面升级为单一 TurboDL C++20 原生内核，完整覆盖 HTTP/1.1/2/3、FTP/SFTP、HLS/DASH、BT/磁力与 Metalink，不再携带冗余 Java 兼容引擎与 aria2；如需第三方独立内核，可切换到右侧 Gopeed。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                SftpConfigCard(settings = settings)
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .height(1.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant)
-                        )
-
-                        // ---------- 第 2 段：Gopeed 引擎 ----------
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
+                                1 -> Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    // ---------- 第 2 段：Gopeed 引擎 ----------
                             EngineSectionHeader(
                                 icon = Icons.Outlined.SwapHoriz,
                                 title = "Gopeed 引擎",
@@ -632,6 +562,12 @@ fun DownloadEngineScreen(
                                     "可在设置 →「下载保存目录」里自定义）。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "多账号镜像、视频音轨合成和动态照片等复杂任务会自动交给内置宿主路径，" +
+                                    "避免原生引擎缺少对应能力时产生坏文件。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
                             )
 
                             Row(
@@ -853,6 +789,8 @@ fun DownloadEngineScreen(
                                 }
                             }
                         }
+                            }
+                        }
                     }
                 }
             }
@@ -882,24 +820,23 @@ fun DownloadEngineScreen(
 
     // ③ 进度弹窗：网上取包到导入完成的全过程都在这里，**点空白/返回键都关不掉**
     //（只有「取消」和终态的「关闭」能走），免得用户手滑把 25MB 的下载甩掉
-    showKernelRemoval?.let { kernel ->
-        val gopeed = kernel == "gopeed"
+    showKernelRemoval?.let {
         AlertDialog(
             onDismissRequest = { showKernelRemoval = null },
-            title = { Text(if (gopeed) "移除 Gopeed 内核？" else if (aria2Installed) "卸载 aria2 内核？" else "清理 aria2 安装包？") },
-            text = { Text(if (gopeed) {
-                "删除导入的内核和临时安装包，保留任务、断点与下载文件。使用过的内核需重启应用才能完全释放内存。以后可重新下载内核。"
-            } else if (aria2Installed) {
-                "清理应用中的安装包缓存，然后打开系统卸载确认。任务、断点与下载文件保留，以后可重新安装。"
-            } else "仅清理 aria2 的安装包和未完成的内核下载，不删除下载任务或个人文件。") },
+            title = { Text("移除 Gopeed 内核？") },
+            text = {
+                Text(
+                    "删除导入的内核和临时安装包，保留任务、断点与下载文件。使用过的内核需重启应用才能完全释放内存。以后可重新下载内核。"
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showKernelRemoval = null
                     action {
                         val tasks = AppDatabase.get(context).downloadTaskDao().getAllOnce()
-                        if (((gopeed || aria2Installed) && KernelCleanup.blockedByTasks(tasks, gopeed)) || KernelProvisioner.isRunning()) {
+                        if (KernelCleanup.blockedByTasks(tasks, true) || KernelProvisioner.isRunning()) {
                             notice = "请先暂停相关下载或等待内核安装结束，再移除内核"
-                        } else if (gopeed) {
+                        } else {
                             val bytes = withContext(Dispatchers.IO) {
                                 GopeedEngine.stop()
                                 GopeedEngine.uninstall(context)
@@ -909,14 +846,9 @@ fun DownloadEngineScreen(
                             settings.downloadEngine = SettingsRepository.ENGINE_BUILTIN
                             engineChoice = SettingsRepository.ENGINE_BUILTIN
                             notice = "Gopeed 内核已移除，任务与下载文件保留；清理安装缓存 ${bytes / 1024} KiB"
-                        } else {
-                            val bytes = Aria2KernelProvisioner.clearInstallerCache(context)
-                            aria2Installer = null
-                            notice = "已清理 aria2 安装缓存 ${bytes / 1024} KiB"
-                            if (aria2Installed) aria2UninstallLauncher.launch(Aria2KernelProvisioner.uninstallIntent())
                         }
                     }
-                }) { Text(if (gopeed) "移除内核" else if (aria2Installed) "清理并卸载" else "清理安装包") }
+                }) { Text("移除内核") }
             },
             dismissButton = { TextButton(onClick = { showKernelRemoval = null }) { Text("取消") } },
         )
@@ -927,6 +859,161 @@ fun DownloadEngineScreen(
         onCancel = { KernelProvisioner.cancel() },
         onDismiss = { KernelProvisioner.reset() }
     )
+}
+
+@Composable
+private fun SingleEngineScreen(
+    onBack: () -> Unit,
+    onOpenAnnouncement: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BackHandler { onBack() }
+    val context = LocalContext.current
+    val settings = remember { SettingsRepository(context) }
+    val provider = remember {
+        DownloadEngineRegistry.all()
+            .firstOrNull { it.id == NativePreviewRouting.ENGINE_ID && it.isAvailable() }
+            ?: DownloadEngineRegistry.default()
+    }
+    LaunchedEffect(provider.id) {
+        settings.downloadEngineId = provider.id
+        settings.downloadEngine = SettingsRepository.ENGINE_BUILTIN
+    }
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("下载引擎", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "当前版本只保留一个下载引擎，任务会统一走 TurboDL 原生核心。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(provider.displayName, style = MaterialTheme.typography.titleLarge)
+                    Text(provider.description, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "TurboDL ${EngineBuildInfo.TURBO_DL_VERSION} · ${EngineBuildInfo.ANDROID_RUNTIME_LABEL}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    EngineCapabilityChips(provider.capabilities)
+                }
+            }
+            SftpConfigCard(settings = settings)
+            OutlinedButton(onClick = onOpenAnnouncement, modifier = Modifier.fillMaxWidth()) {
+                Text("查看更新公告")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SftpConfigCard(
+    settings: SettingsRepository,
+    modifier: Modifier = Modifier,
+) {
+    var sftpUser by remember { mutableStateOf(settings.sftpUsername) }
+    var sftpPass by remember { mutableStateOf(settings.sftpPassword) }
+    var sftpKnownHosts by remember { mutableStateOf(settings.sftpKnownHosts) }
+    var sftpPublicKey by remember { mutableStateOf(settings.sftpPublicKey) }
+    var sftpPrivateKey by remember { mutableStateOf(settings.sftpPrivateKey) }
+    var sftpSavedNotice by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("SFTP 凭据与主机校验", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "用于 sftp:// 任务默认认证及 known_hosts 主机密钥校验（URL 中自带用户名密码时优先使用 URL 凭据）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = sftpUser,
+                onValueChange = { sftpUser = it; sftpSavedNotice = false },
+                label = { Text("SFTP 用户名") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = sftpPass,
+                onValueChange = { sftpPass = it; sftpSavedNotice = false },
+                label = { Text("SFTP 密码（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = sftpKnownHosts,
+                onValueChange = { sftpKnownHosts = it; sftpSavedNotice = false },
+                label = { Text("known_hosts 文件路径（主机校验）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = sftpPublicKey,
+                onValueChange = { sftpPublicKey = it; sftpSavedNotice = false },
+                label = { Text("SSH 公钥路径（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = sftpPrivateKey,
+                onValueChange = { sftpPrivateKey = it; sftpSavedNotice = false },
+                label = { Text("SSH 私钥路径（可选）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (sftpSavedNotice) "已保存 SFTP 配置" else "支持 .metalink/.meta4 与多源独立请求头",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (sftpSavedNotice) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        settings.sftpUsername = sftpUser.trim()
+                        settings.sftpPassword = sftpPass
+                        settings.sftpKnownHosts = sftpKnownHosts.trim()
+                        settings.sftpPublicKey = sftpPublicKey.trim()
+                        settings.sftpPrivateKey = sftpPrivateKey.trim()
+                        sftpSavedNotice = true
+                    },
+                ) {
+                    Text("保存")
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -1294,6 +1381,71 @@ private fun KernelProgressDialog(
  * 段头：圆角图标块 + 标题（+ 可选小标签）；当前启用的那一段图标底色跟着高亮。
  * 底色与图标色都走动画，切换引擎时能看出「选中态」变了。
  */
+@Composable
+private fun EnginePaneSwitcher(selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(8.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        listOf("内置实现", "Gopeed 内核").forEachIndexed { index, label ->
+            val active = selected == index
+            val background by animateColorAsState(
+                if (active) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                animationSpec = effectsFast(),
+                label = "engine-pane-bg-$index",
+            )
+            Surface(
+                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .selectable(selected = active, role = Role.Tab) { onSelect(index) },
+                shape = RoundedCornerShape(12.dp),
+                color = background,
+            ) {
+                Text(
+                    label,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EngineCapabilityChips(capabilities: com.yunget.app.data.download.DownloadEngineCapabilities) {
+    val labels = buildList {
+        if (capabilities.authenticatedHttp) add("带头请求")
+        if (capabilities.rangedRequests) add("Range")
+        if (capabilities.hls) add("HLS")
+        if (capabilities.sourceFailover) add("镜像轮换")
+        if (capabilities.bitTorrent) add("BT")
+        if (capabilities.liveDiagnostics) add("现场诊断")
+        if (capabilities.directFilesystemTarget) add("真实路径")
+    }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        labels.forEach { text ->
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    text,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun EngineSectionHeader(
     icon: ImageVector,

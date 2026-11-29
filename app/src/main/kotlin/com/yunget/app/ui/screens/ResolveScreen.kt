@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -50,10 +52,12 @@ import com.yunget.app.ui.components.YunGetLoading
 import com.yunget.app.ui.theme.effectsDefault
 import com.yunget.app.ui.theme.effectsFast
 import com.yunget.app.ui.theme.LocalUiMetrics
+import com.yunget.app.ui.components.ShareLinkField
 import com.yunget.app.ui.theme.spatialDefault
 import com.yunget.app.ui.theme.spatialFast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +78,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -133,6 +139,7 @@ fun ResolveScreen(
     bookmarkViewModel: BookmarkViewModel,
     /** 点快捷方式网格的「管理」：切到收藏页 */
     onOpenBookmarks: () -> Unit,
+    onOpenExternalWeb: (platform: String, url: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (com.yunget.app.ui.theme.LocalAppUiStyle.current == com.yunget.app.ui.theme.AppUiStyle.CLASSIC) {
@@ -292,6 +299,7 @@ fun ResolveScreen(
                 when (it) {
                     is ResolveUiState.Detail -> "detail"
                     is ResolveUiState.Video -> "video"
+                    is ResolveUiState.OpenWeb -> "web"
                     is ResolveUiState.Loading -> "loading"
                     else -> "input"
                 }
@@ -334,6 +342,21 @@ fun ResolveScreen(
                     onBack = { viewModel.backToInput() },
                     onDownloadAll = { viewModel.downloadAllVideoMedia() },
                 )
+                is ResolveUiState.OpenWeb -> Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(s.title, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "该网盘使用应用内官方网页连接器。登录后可浏览文件，网页触发的下载会交给云取。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 20.dp),
+                    )
+                    Button(onClick = { onOpenExternalWeb(s.platform, s.url) }) {
+                        Text("打开应用内网页")
+                    }
+                }
 
                 else -> ResolveInputContent(
                     viewModel = viewModel,
@@ -486,6 +509,7 @@ internal fun ResolveLandingContent(
     shortcutsContent: @Composable () -> Unit = {}
 ) {
     val ui = LocalUiMetrics.current
+    val haptic = LocalHapticFeedback.current
     val passwordRotation by animateFloatAsState(
         targetValue = if (showPassword) 180f else 0f,
         animationSpec = spatialFast(),
@@ -495,154 +519,162 @@ internal fun ResolveLandingContent(
         ShareLinkParser.parse(link) == null && looksLikeDirectUrl(link)
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(horizontal = ui.space(16.dp), vertical = ui.space(12.dp)),
-        verticalArrangement = Arrangement.spacedBy(ui.space(12.dp))
-    ) {
-        item(key = "resolve_workspace", contentType = "workspace") {
-            Surface(
-                modifier = Modifier.fillMaxWidth().animateContentSize(spatialDefault()),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                Column(
-                    modifier = Modifier.padding(ui.space(14.dp)),
-                    verticalArrangement = Arrangement.spacedBy(ui.space(10.dp))
+    val listState = rememberLazyListState()
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val contentInset = ((maxWidth - 680.dp) / 2).coerceAtLeast(ui.space(16.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(horizontal = contentInset, vertical = ui.space(12.dp)),
+            verticalArrangement = Arrangement.spacedBy(ui.space(12.dp))
+        ) {
+            item(key = "resolve_workspace", contentType = "workspace") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().animateContentSize(spatialDefault()),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface
                 ) {
-                    Text(
-                        text = "解析链接",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    clipboardContent()
-
-                    OutlinedTextField(
-                        value = link,
-                        onValueChange = onLinkChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("分享链接 / 直链") },
-                        placeholder = { Text("粘贴分享链接、文案或直链") },
-                        leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                        trailingIcon = {
-                            if (link.isNotEmpty()) {
-                                IconButton(onClick = onClearLink, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Filled.Close, contentDescription = "清空链接和提取码")
-                                }
-                            }
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        minLines = 2,
-                        maxLines = 5,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Column(
+                        modifier = Modifier.padding(ui.space(14.dp)),
+                        verticalArrangement = Arrangement.spacedBy(ui.space(10.dp))
                     ) {
-                        TextButton(onClick = onPasteLink, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("粘贴链接")
-                        }
-                        TextButton(onClick = onScanQr, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("扫码")
-                        }
-                        TextButton(
-                            onClick = onTogglePassword,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                        clipboardContent()
+
+                        ShareLinkField(link, onLinkChange, onClearLink)
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (pwd.isBlank()) "提取码（可选）" else "提取码 · 已填写")
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = if (showPassword) "收起提取码" else "展开提取码",
-                                modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = passwordRotation }
+                            FilledTonalButton(
+                                onClick = { onPasteLink() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("粘贴")
+                            }
+                            FilledTonalButton(
+                                onClick = { onScanQr() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("扫码")
+                            }
+                            TextButton(
+                                onClick = onTogglePassword,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (pwd.isBlank()) "提取码" else "已填提取码")
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = if (showPassword) "收起提取码" else "展开提取码",
+                                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = passwordRotation }
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showPassword,
+                            enter = fadeIn(effectsDefault()) + expandVertically(spatialDefault()),
+                            exit = fadeOut(effectsFast()) + shrinkVertically(spatialFast())
+                        ) {
+                            OutlinedTextField(
+                                value = pwd,
+                                onValueChange = onPwdChange,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("提取码") },
+                                placeholder = { Text("自动识别，也可手动填写") },
+                                trailingIcon = {
+                                    if (pwd.isNotEmpty()) {
+                                        IconButton(onClick = onClearPwd, modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Filled.Close, contentDescription = "清空提取码")
+                                        }
+                                    }
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp)
                             )
                         }
-                    }
 
-                    AnimatedVisibility(
-                        visible = showPassword,
-                        enter = fadeIn(effectsDefault()) + expandVertically(spatialDefault()),
-                        exit = fadeOut(effectsFast()) + shrinkVertically(spatialFast())
-                    ) {
-                        OutlinedTextField(
-                            value = pwd,
-                            onValueChange = onPwdChange,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("提取码") },
-                            placeholder = { Text("自动识别，也可手动填写") },
-                            trailingIcon = {
-                                if (pwd.isNotEmpty()) {
-                                    IconButton(onClick = onClearPwd, modifier = Modifier.size(48.dp)) {
-                                        Icon(Icons.Filled.Close, contentDescription = "清空提取码")
-                                    }
-                                }
-                            },
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = errorMessage != null,
-                        enter = fadeIn(effectsDefault()) + expandVertically(spatialDefault()),
-                        exit = fadeOut(effectsFast()) + shrinkVertically(spatialFast())
-                    ) {
-                        if (errorMessage != null) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        AnimatedVisibility(
+                            visible = errorMessage != null,
+                            enter = fadeIn(effectsDefault()) + expandVertically(spatialDefault()),
+                            exit = fadeOut(effectsFast()) + shrinkVertically(spatialFast())
+                        ) {
+                            if (errorMessage != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                                 ) {
-                                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, modifier = Modifier.size(24.dp))
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("解析未完成", style = MaterialTheme.typography.titleSmall)
-                                        Text(errorMessage, style = MaterialTheme.typography.bodyMedium)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, modifier = Modifier.size(24.dp))
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("解析未完成", style = MaterialTheme.typography.titleSmall)
+                                            Text(errorMessage, style = MaterialTheme.typography.bodyMedium)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // 输入工作区仅此一个主操作；分享/直链沿用原有 ViewModel 分流。
-                    Button(
-                        onClick = onResolve,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = maxOf(48f, ui.space(52.dp).value).dp),
-                        enabled = link.isNotBlank(),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isDirect) Icons.Outlined.Download else Icons.Outlined.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (isDirect) "开始下载" else "开始解析", style = MaterialTheme.typography.labelLarge)
+                        // 输入工作区仅此一个主操作；分享/直链沿用原有 ViewModel 分流。
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onResolve()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = maxOf(48f, ui.space(52.dp).value).dp),
+                            enabled = link.isNotBlank(),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp)
+                        ) {
+                            AnimatedContent(
+                                targetState = isDirect,
+                                transitionSpec = {
+                                    fadeIn(effectsFast()).togetherWith(fadeOut(effectsFast()))
+                                },
+                                label = "resolvePrimaryAction",
+                            ) { direct ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (direct) Icons.Outlined.Download else Icons.Outlined.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (direct) "开始下载" else "开始解析",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
+            item(key = "resolve_shortcuts", contentType = "shortcuts") {
+                shortcutsContent()
+            }
         }
-        item(key = "resolve_shortcuts", contentType = "shortcuts") {
-            shortcutsContent()
-        }
+        com.yunget.app.ui.components.LazyColumnFastScrollbar(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+            topPadding = 12.dp,
+            bottomPadding = 12.dp
+        )
     }
 }
 
@@ -724,6 +756,8 @@ private fun platformLabel(platform: SharePlatform): String = when (platform) {
     SharePlatform.GUANGYA -> "光鸭云盘"
     SharePlatform.ILANZOU -> "蓝奏云优享版"
     SharePlatform.LANZOU -> "蓝奏云"
+    SharePlatform.FEIJIPAN -> "小飞机网盘"
+    SharePlatform.CTFILE -> "城通网盘"
     SharePlatform.GITHUB -> "GitHub"
 }
 

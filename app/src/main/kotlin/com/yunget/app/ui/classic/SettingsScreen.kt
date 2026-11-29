@@ -90,6 +90,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.yunget.app.data.backup.AuthBackupManager
 import com.yunget.app.data.backup.AuthCrypto
+import com.yunget.app.ui.components.WebDavBackupDialog
 import com.yunget.app.data.download.DownloadSaver
 import com.yunget.app.data.download.ThreadCountAdvice
 import com.yunget.app.data.network.HttpClients
@@ -121,7 +122,7 @@ private const val AUTO_DOH = "auto://best"
 
 
 
-/** 可选的最大下载线程数（引擎慢启动在 [4, 该值] 间动态爬升，最高 256 = 引擎上限） */
+/** 兼容下载器可用的并发上限档位。 */
 private val threadOptions = listOf(1, 2, 4, 8, 16, 32, 64, 128, 192, 256)
 
 /**
@@ -165,7 +166,9 @@ fun SettingsScreen(
     onAnnouncementClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val settingsScrollState = rememberScrollState()
     var showThreadsDialog by remember { mutableStateOf(false) }
+    var showProviderConcurrencyDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     // 检查更新结果（非空时弹更新对话框）
     var updateRelease by remember { mutableStateOf<UpdateChecker.Release?>(null) }
@@ -174,6 +177,7 @@ fun SettingsScreen(
     // 网盘认证导入：加密文件内容（非空时弹解密密码框）
     var pendingImportContent by remember { mutableStateOf<String?>(null) }
     var showImportAuthDialog by remember { mutableStateOf(false) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
     // 本地状态：修改后立即刷新 UI，同时同步外部保存值
     var threads by remember { mutableStateOf(downloadThreads) }
     LaunchedEffect(downloadThreads) { threads = downloadThreads }
@@ -181,6 +185,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     // 下载保存目录（SAF）：本地状态驱动 UI 刷新，同时同步 SharedPreferences
     val settingsRepo = remember { SettingsRepository(context) }
+    var providerSafeCapEnabled by remember { mutableStateOf(settingsRepo.providerSafeCapEnabled) }
+    var providerThreadOverrides by remember { mutableStateOf(settingsRepo.providerThreadOverrides) }
     // 插件仓库：只用来给下面「插件」一行取已装/启用数量（插件页自己会再拿一份，各管各的）
     val pluginRepo = remember { PluginRepository(context) }
     var downloadDirUri by remember { mutableStateOf(settingsRepo.downloadDirUri) }
@@ -303,11 +309,33 @@ fun SettingsScreen(
         }
     }
 
+    if (showEngineAdvanced) {
+        EngineAdvancedScreen(onBack = { showEngineAdvanced = false }, modifier = modifier)
+        return
+    }
+
+    if (showDownloadEngine) {
+        DownloadEngineScreen(
+            onBack = {
+                showDownloadEngine = false
+                engineChoice = settingsRepo.downloadEngine
+            },
+            onOpenAnnouncement = {
+                showDownloadEngine = false
+                onAnnouncementClick()
+            }
+        )
+        return
+    }
+
+    val activeConns = activeConnectionsProvider()
+    val supports512 = ThreadCountAdvice.supports512(settingsRepo)
+    val shownThreads = if (supports512) threads else threads.coerceAtMost(SettingsRepository.COMPAT_DOWNLOAD_THREADS)
     Column(
         modifier = modifier
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(settingsScrollState)
             .padding(16.dp)
     ) {
         // ---------- 下载 ----------
@@ -317,13 +345,12 @@ fun SettingsScreen(
         // 描述文字来自 ThreadCountAdvice（P15）：高档位会给出"调高有风险、但对每连接
         // 限速的服务端有效"的说明。措辞是可测的（见 ThreadCountAdviceTest），
         // 不写在这里 —— 写在 Composable 里就只能靠肉眼回归。
-        val activeConns = activeConnectionsProvider()
         SettingsItem(
             icon = Icons.Outlined.Tune,
             title = "最大下载线程数",
-                        valueText = if (activeConns != null) "$threads 条上限 · 当前 $activeConns 条" else "$threads 条连接",
+            valueText = if (activeConns != null) "$shownThreads 条上限 · 当前 $activeConns 条" else "$shownThreads 条连接",
             description = buildString {
-                append(ThreadCountAdvice.describe(threads))
+                append(ThreadCountAdvice.describe(shownThreads))
                 // 有任务在跑时，把"引擎实际用到多少"也说出来。
                 // 设定值与实际值不一致是**正常的**（引擎会按实测吞吐自行收敛），
                 // 但用户看不见就会以为没生效。
@@ -454,11 +481,18 @@ fun SettingsScreen(
         SettingsItem(
             icon = Icons.Outlined.Memory,
             title = "下载引擎",
-                        valueText = if (engineChoice == SettingsRepository.ENGINE_GOPEED) "Gopeed" else "TurboDL",
+            valueText = if (engineChoice == SettingsRepository.ENGINE_GOPEED) {
+                "Gopeed"
+            } else {
+                com.yunget.app.data.download.DownloadEngineRegistry
+                    .find(settingsRepo.downloadEngineId)?.displayName ?: "TurboDL"
+            },
             description = if (engineChoice == SettingsRepository.ENGINE_GOPEED) {
                 "Gopeed 引擎（支持磁力/BT，需导入内核）"
             } else {
-                "内置分片下载器 · 具体实现与 Gopeed 引擎都在这一页里选"
+                com.yunget.app.data.download.DownloadEngineRegistry
+                    .find(settingsRepo.downloadEngineId)?.description
+                    ?: "内置分片下载器 · 具体实现与 Gopeed 引擎都在这一页里选"
             },
             onClick = { showDownloadEngine = true }
         )
@@ -706,6 +740,13 @@ fun SettingsScreen(
             title = "导入网盘认证",
             description = "选择加密或明文的认证备份文件，恢复网盘登录",
             onClick = { importLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*")) }
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        SettingsItem(
+            icon = Icons.Outlined.Backup,
+            title = "WebDAV 加密备份",
+            description = "在手机与电脑之间恢复网盘认证和下载设置",
+            onClick = { showWebDavDialog = true }
         )
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -1086,7 +1127,7 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        text = ThreadCountAdvice.dialogNote(threads),
+                        text = ThreadCountAdvice.dialogNote(shownThreads, supports512),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1099,7 +1140,10 @@ fun SettingsScreen(
                             .heightIn(max = 320.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        threadOptions.chunked(2).forEach { rowValues ->
+                        val options = if (supports512) {
+                            threadOptions + SettingsRepository.MAX_DOWNLOAD_THREADS
+                        } else threadOptions
+                        options.chunked(2).forEach { rowValues ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1107,7 +1151,7 @@ fun SettingsScreen(
                                 rowValues.forEach { value ->
                                     RadioThreadRow(
                                         value = value,
-                                        threads = threads,
+                                        threads = shownThreads,
                                         onSelect = { v ->
                                             threads = v
                                             onThreadsChange(v)
@@ -1124,12 +1168,66 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showThreadsDialog = false }) { Text("取消") }
+                TextButton(onClick = {
+                    showThreadsDialog = false
+                    providerSafeCapEnabled = settingsRepo.providerSafeCapEnabled
+                    providerThreadOverrides = settingsRepo.providerThreadOverrides
+                    showProviderConcurrencyDialog = true
+                }) { Text("分网盘快捷调节") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showThreadsDialog = false }) { Text("关闭") }
             }
         )
     }
 
+    if (showProviderConcurrencyDialog) {
+        com.yunget.app.ui.components.ProviderConcurrencyQuickDialog(
+            globalConnections = shownThreads,
+            maxAllowedConnections = if (supports512) SettingsRepository.MAX_DOWNLOAD_THREADS else SettingsRepository.COMPAT_DOWNLOAD_THREADS,
+            safeCapEnabled = providerSafeCapEnabled,
+            overrides = providerThreadOverrides,
+            onSafeCapEnabledChange = { enabled ->
+                providerSafeCapEnabled = enabled
+                settingsRepo.providerSafeCapEnabled = enabled
+            },
+            onOverrideChange = { key, value ->
+                val next = providerThreadOverrides.toMutableMap()
+                if (value == null) next.remove(key) else next[key] = value
+                providerThreadOverrides = next
+                settingsRepo.providerThreadOverrides = next
+            },
+            onResetAll = {
+                providerSafeCapEnabled = true
+                providerThreadOverrides = emptyMap()
+                settingsRepo.providerSafeCapEnabled = true
+                settingsRepo.providerThreadOverrides = emptyMap()
+                SnackbarController.show("已恢复全部分网盘默认安全并发")
+            },
+            onDismiss = { showProviderConcurrencyDialog = false },
+        )
+    }
+
     // 导出网盘认证弹窗（AES 加密密码 + 导出范围）
+    if (showWebDavDialog) {
+        val bookmarkDao = remember(context) { com.yunget.app.data.db.AppDatabase.get(context).bookmarkDao() }
+        WebDavBackupDialog(
+            onDismiss = { showWebDavDialog = false },
+            exportSnapshot = {
+                com.yunget.app.data.backup.AndroidWebDavSync.exportSnapshot(backupManager, settingsRepo, bookmarkDao)
+            },
+            restoreSnapshot = { snapshot ->
+                com.yunget.app.data.backup.AndroidWebDavSync.restoreSnapshot(snapshot, backupManager, settingsRepo, bookmarkDao)
+            },
+            initialUrl = settingsRepo.webdavUrl,
+            initialUser = settingsRepo.webdavUser,
+            onRememberEndpoint = { u, usr ->
+                settingsRepo.webdavUrl = u
+                settingsRepo.webdavUser = usr
+            },
+        )
+    }
+
     if (showExportAuthDialog) {
         ExportAuthDialog(
             onDismiss = { showExportAuthDialog = false },
@@ -1487,25 +1585,6 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showBatteryDialog = false }) { Text("暂不") }
-            }
-        )
-    }
-
-    // 下载引擎页：独立全屏页（两套下载器切换、导入内核、引擎启停与状态）。
-    // 返回时重新读一次设置，让上面那一行的副标题立刻反映新选择。
-    if (showEngineAdvanced) {
-        EngineAdvancedScreen(onBack = { showEngineAdvanced = false })
-    }
-
-    if (showDownloadEngine) {
-        DownloadEngineScreen(
-            onBack = {
-                showDownloadEngine = false
-                engineChoice = settingsRepo.downloadEngine
-            },
-            onOpenAnnouncement = {
-                showDownloadEngine = false
-                onAnnouncementClick()
             }
         )
     }

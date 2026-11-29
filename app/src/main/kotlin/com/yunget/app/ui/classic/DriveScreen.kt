@@ -1,5 +1,6 @@
 package com.yunget.app.ui.classic
 
+import com.yunget.app.ui.login.externalDrives
 import com.yunget.app.ui.screens.*
 
 import androidx.compose.animation.AnimatedContent
@@ -90,10 +91,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.ChevronRight
 
-/**
- * 网盘账号展示模型。
- * TODO: 迅雷 / UC 后续接入 cookie 登录后，isLoggedIn 由真实登录态驱动。
- */
+/** 网盘账号展示模型，登录态均由各平台真实账号实体驱动。 */
 /**
  * 账号副标题：**备注优先**，没有备注才用平台昵称。
  *
@@ -219,6 +217,9 @@ fun DriveScreen(
     /** 蓝奏云登录/退出 */
     onLanzouLogin: () -> Unit = {},
     onLanzouLogout: () -> Unit = {},
+    externalAccountLabels: Map<String, String?> = emptyMap(),
+    onOpenExternalDrive: (String) -> Unit = {},
+    onLoginExternalDrive: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val orderContext = LocalContext.current
@@ -230,7 +231,7 @@ fun DriveScreen(
         "quark" to "夸克网盘", "uc" to "UC 网盘", "xunlei" to "迅雷网盘",
         "baidu" to "百度网盘", "c139" to "139 网盘", "pan123" to "123 云盘",
         "pan115" to "115 网盘", "guangya" to "光鸭云盘", "ilanzou" to "蓝奏云优享版", "lanzou" to "蓝奏云"
-    )
+    ) + externalDrives.map { (id, drive) -> id to drive.title }
     if (showOrder) DriveOrderDialog(
         items = orderItems, order = accountOrder,
         onChange = { accountOrder = it; orderSettings.driveAccountOrder = it },
@@ -346,7 +347,7 @@ fun DriveScreen(
 
     // 进入网盘页加载空间详情（仅已登录平台）
     LaunchedEffect(Unit) {
-        driveQuotaViewModel.loadAll()
+        driveQuotaViewModel.loadAll(includeBaidu = false)
     }
     // 下拉刷新状态：绑定空间配额加载中状态
     val isRefreshing by driveQuotaViewModel.loading.collectAsState()
@@ -561,7 +562,26 @@ fun DriveScreen(
                         },
                         { showLanzouSheet = true }, onLanzouLogin
                     ),
-                )
+                ) + externalDrives.map { (id, drive) ->
+                    val saved = externalAccountLabels[id] != null
+                    DriveEntry(
+                        DriveAccount(
+                            id = id,
+                            name = drive.title,
+                            description = when {
+                                drive.url == null -> "登录后浏览个人文件与下载"
+                                saved -> "网页入口已保存"
+                                else -> "使用官网登录、浏览文件与下载"
+                            },
+                            avatarText = drive.avatar,
+                            isLoggedIn = saved,
+                        ),
+                        quota = null,
+                        onClick = { onOpenExternalDrive(id) },
+                        onMoreClick = null,
+                        onLogin = { onLoginExternalDrive(id) },
+                    )
+                }
                 item(key = "account_order") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { showOrder = true }) { Text("账号排序") }

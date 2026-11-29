@@ -75,12 +75,10 @@ test('analytics ingestion requires the dedicated app header before using the dat
   assert.deepEqual(await response.json(), {error:'统计请求来源无效'});
 });
 
-test('analytics rejects oversized batches before inserting events', async () => {
+test('analytics endpoint accepts batches into Analytics Engine without touching D1', async () => {
+  const points = [];
   const database = {
-    prepare:()=>({
-      bind(){return this;},
-      async first(){return {hits:1};},
-    }),
+    prepare(){throw new Error('D1 must never be touched by analytics ingestion');},
   };
   const handle = createHandler({verifyAdmin:async()=>null});
   const response = await handle(new Request('https://community.example.com/api/analytics', {
@@ -94,9 +92,26 @@ test('analytics rejects oversized batches before inserting events', async () => 
         product:'yunget',
       })),
     }),
-  }), {...env, DB:database});
-  assert.equal(response.status, 422);
-  assert.deepEqual(await response.json(), {error:'统计事件数量无效'});
+  }), {...env, DB:database, ANALYTICS:{writeDataPoint(dp){points.push(dp);}}});
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), {accepted:21,provider:'cloudflare-analytics-engine'});
+  assert.equal(points.length, 21);
+});
+
+test('analytics endpoint never touches D1 or rate-limit cache even under bursts', async () => {
+  let d1Prepares = 0;
+  const database = {prepare(){d1Prepares++; throw new Error('D1 should not be used for rate limiting');}};
+  const handle = createHandler({verifyAdmin:async()=>null});
+  const request = () => new Request('https://community.example.com/api/analytics', {
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-YunGet-Analytics':'1'},
+    body:JSON.stringify({install_id:'10000000-0000-4000-8000-000000000001', events:[]}),
+  });
+  for (let index = 0; index < 60; index++) {
+    const response = await handle(request(), {...env, DB:database});
+    assert.equal(response.status, 202);
+  }
+  assert.equal(d1Prepares, 0);
 });
 
 test('thread visibility is available to moderators and never exposes owner ids', async () => {

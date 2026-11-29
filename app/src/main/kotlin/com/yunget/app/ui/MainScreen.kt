@@ -2,8 +2,6 @@ package com.yunget.app.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -17,32 +15,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBar
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,11 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.Manifest
@@ -127,6 +123,8 @@ import com.yunget.app.ui.login.UCLoginScreen
 import com.yunget.app.ui.login.XunleiLoginScreen
 import com.yunget.app.ui.login.XunleiVerifyWebViewScreen
 import com.yunget.app.ui.navigation.MainTab
+import com.yunget.app.ui.navigation.SharedBottomBar
+import com.yunget.app.ui.navigation.SharedNavigationRail
 import com.yunget.app.ui.navigation.usesNavigationRail
 import com.yunget.app.ui.theme.motionTween
 import com.yunget.app.ui.screens.AboutScreen
@@ -200,6 +198,11 @@ fun MainScreen(
     onIncomingLinkConsumed: () -> Unit = {},
 ) {
     var currentTab by rememberSaveable { mutableStateOf(MainTab.Resolve) }
+    var activeDownloadTabRequest by rememberSaveable { mutableStateOf(0) }
+    fun openActiveDownloads() {
+        activeDownloadTabRequest++
+        currentTab = MainTab.Download
+    }
     var showQuarkLogin by rememberSaveable { mutableStateOf(false) }
     var showUCLogin by rememberSaveable { mutableStateOf(false) }
     var showXunleiLogin by rememberSaveable { mutableStateOf(false) }
@@ -221,6 +224,7 @@ fun MainScreen(
     val saveableStateHolder = rememberSaveableStateHolder()
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     // 横屏时使用侧边导航栏（NavigationRail），竖屏保持底部导航栏（NavigationBar）
     val configuration = LocalConfiguration.current
@@ -424,14 +428,7 @@ fun MainScreen(
             loginState = ucRepository.observeAccount().map { it != null }
         )
     )
-    // 迅雷 access_token 过期（401 unauthenticated）自动刷新：refresh_token 换新并持久化（对齐官方 /v1/auth/token 抓包）
-    xunleiApi.refreshTokenProvider = { deviceId ->
-        val acc = xunleiRepository.getAccount()
-        if (acc == null || acc.refreshToken.isBlank()) null
-        else xunleiApi.refreshToken(acc.refreshToken, deviceId)?.also { (at, nrt) ->
-            xunleiRepository.updateTokens(at, nrt)
-        }
-    }
+    xunleiApi.refreshTokenProvider = { deviceId, token -> xunleiRepository.refreshSession(token, deviceId) }
     // 迅雷云盘浏览：点击已登录的迅雷卡片打开（access_token/设备指纹/captcha 从数据库读取）
     val xunleiCloudViewModel: XunleiCloudViewModel = viewModel(
         factory = XunleiCloudViewModel.Factory(
@@ -449,7 +446,6 @@ fun MainScreen(
             baiduApi,
             { baiduRepository.getAccount()?.cookie },
             downloadManager,
-            loginState = baiduRepository.observeAccount().map { it != null }
         )
     )
     // 139 网盘云盘浏览：点击已登录的 139 卡片打开（cookie 从数据库读取）
@@ -526,14 +522,7 @@ fun MainScreen(
             accountProvider = { xunleiRepository.getAccount()?.accessToken },
             deviceIdProvider = { xunleiRepository.getAccount()?.deviceId },
             captchaProvider = { xunleiRepository.getAccount()?.captchaToken },
-            // token 过期（含导入恢复后旧 token 过期）自动用 refresh_token 刷新并持久化
-            refreshProvider = {
-                val acc = xunleiRepository.getAccount()
-                if (acc == null || acc.refreshToken.isBlank()) null
-                else xunleiApi.refreshToken(acc.refreshToken, acc.deviceId)?.also { (at, nrt) ->
-                    xunleiRepository.updateTokens(at, nrt)
-                }
-            }
+            refreshProvider = { token -> xunleiRepository.refreshSession(token) },
         )
     }
     val baiduResolveRepository = remember {
@@ -559,7 +548,15 @@ fun MainScreen(
         )
     }
     val ilanzouResolveRepository = remember {
-        ILanzouResolveRepository(ilanzouApi, ilanzouRepository)
+        ILanzouResolveRepository(ilanzouApi) {
+            ilanzouRepository.getAccount()?.let {
+                com.yunget.app.data.repository.ILanzouCredentials(
+                    appToken = it.appToken,
+                    uuid = it.uuid,
+                    userId = it.userId
+                )
+            }
+        }
     }
     val lanzouResolveRepository = remember {
         LanzouResolveRepository(lanzouApi)
@@ -613,13 +610,24 @@ fun MainScreen(
         val text = incomingLink?.trim()
         if (text.isNullOrBlank()) return@LaunchedEffect
         if (com.yunget.app.data.download.MagnetLink.isMagnet(text)) {
-            // 磁力只有 Gopeed 引擎能下（内置 TurboDL 不解析 BT）。
-            // 不在解析页报"无法识别"——那样用户只会觉得链接坏了。
-            // 切到下载页并说明当前引擎不支持，用户可以去引擎页换 Gopeed。
-            currentTab = MainTab.Download
-            com.yunget.app.ui.SnackbarController.show(
-                "磁力链接需要 Gopeed 引擎，请在「下载引擎」里切换后再添加",
-            )
+            // 磁力由支持 BT 的引擎处理；内置兼容和旧 TurboDL 不认识 BT。
+            openActiveDownloads()
+            val settings = com.yunget.app.data.prefs.SettingsRepository(context)
+            val nativeProvider = com.yunget.app.data.download.DownloadEngineRegistry
+                .find(settings.downloadEngineId)
+                ?.takeIf { it.id == com.yunget.app.data.download.NativePreviewRouting.ENGINE_ID }
+                ?.takeIf { it.isAvailable() }
+                ?.capabilities?.bitTorrent == true
+            val gopeedProvider = settings.downloadEngine ==
+                com.yunget.app.data.prefs.SettingsRepository.ENGINE_GOPEED &&
+                com.yunget.app.data.gopeed.GopeedEngine.isInstalled(context)
+            if (nativeProvider || gopeedProvider) {
+                downloadViewModel.enqueue(text, "")
+            } else {
+                com.yunget.app.ui.SnackbarController.show(
+                    "当前引擎不支持 BT，请先在「下载引擎」里切换到支持 BT 的引擎",
+                )
+            }
         } else {
             currentTab = MainTab.Resolve
             resolveViewModel.startResolve(text, null)
@@ -638,6 +646,23 @@ fun MainScreen(
     val ilanzouAccounts by ilanzouViewModel.allAccounts.collectAsState()
     val lanzouAccounts by lanzouViewModel.allAccounts.collectAsState()
     var showAccountManager by rememberSaveable { mutableStateOf(false) }
+    var externalLoginPlatform by rememberSaveable { mutableStateOf<String?>(null) }
+    var externalBrowsePlatform by rememberSaveable { mutableStateOf<String?>(null) }
+    var externalBrowseUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var externalAccountRefresh by remember { mutableStateOf(0) }
+    val externalAccountStore = remember(context) {
+        com.yunget.app.data.account.ExternalAccountStore(context)
+    }
+    val externalFeijipan = remember(externalAccountRefresh, externalAccountStore) {
+        externalAccountStore.load("feijipan")
+    }
+    val externalCtfile = remember(externalAccountRefresh, externalAccountStore) {
+        externalAccountStore.load("ctfile")
+    }
+    val externalWebAccounts = remember(externalAccountRefresh, externalAccountStore) {
+        listOf("aliyun", "tianyi", "weiyun", "wopan", "pikpak")
+            .associateWith { externalAccountStore.load(it) }
+    }
     val ucAccount by ucViewModel.ucAccount.collectAsState()
     val xunleiAccount by xunleiViewModel.xunleiAccount.collectAsState()
     val baiduAccount by baiduViewModel.baiduAccount.collectAsState()
@@ -659,11 +684,17 @@ fun MainScreen(
     var showAnalyticsDisclosure by rememberSaveable {
         mutableStateOf(com.yunget.app.data.analytics.AnonymousAnalytics.needsDisclosure(context))
     }
+    var showProviderConcurrencyNotice by rememberSaveable {
+        mutableStateOf(settings.providerConcurrencyNoticeAckVersion < com.yunget.app.data.download.ProviderDownloadPolicy.CONCURRENCY_NOTICE_VERSION)
+    }
+    var showProviderConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
+    var providerSafeCapEnabled by remember { mutableStateOf(settings.providerSafeCapEnabled) }
+    var providerThreadOverrides by remember { mutableStateOf(settings.providerThreadOverrides) }
 
-    // 解析页发起下载后，自动切换到「下载」Tab
+    // 解析页发起下载后，自动切换到「下载」Tab 的正在下载列表
     LaunchedEffect(resolveViewModel.downloadStarted) {
         if (resolveViewModel.downloadStarted) {
-            currentTab = MainTab.Download
+            openActiveDownloads()
             resolveViewModel.consumeDownloadStarted()
         }
     }
@@ -858,6 +889,11 @@ fun MainScreen(
         MainAppBar(
             currentTab, scrollBehavior,
             onBookmarks = { showBookmarks = true },
+            onProviderConcurrency = {
+                providerSafeCapEnabled = settings.providerSafeCapEnabled
+                providerThreadOverrides = settings.providerThreadOverrides
+                showProviderConcurrencyDialog = true
+            },
             onNotifications = {
                 communityUrl = CommunityApi.notificationsUrl
                 communityFromAnnouncement = false
@@ -867,22 +903,27 @@ fun MainScreen(
         )
     }
     // Tab 内容区（竖屏 / 横屏共用）：每个页面独立保存状态，切换 Tab 再切回来不丢失；带 Material3 过渡动画（按 Tab 顺序决定方向）
+    val tabPager = rememberPagerState(initialPage = currentTab.ordinal) { MainTab.entries.size }
+    LaunchedEffect(currentTab) {
+        if (tabPager.settledPage != currentTab.ordinal) {
+            tabPager.animateScrollToPage(currentTab.ordinal)
+        }
+    }
+    LaunchedEffect(tabPager) {
+        // 只在整个翻页动画停稳后回写 Tab。若观察 currentPage，跨两个页面时会
+        // 被中间页短暂抢占，动画会在网盘/下载等中间页提前停下。
+        snapshotFlow { tabPager.settledPage }.collect { page ->
+            val pageTab = MainTab.entries[page]
+            if (currentTab != pageTab) currentTab = pageTab
+        }
+    }
     val tabContent: @Composable () -> Unit = {
-        AnimatedContent(
-            targetState = currentTab,
-            transitionSpec = {
-                // 根据 Tab 顺序决定滑动方向：向右切（新Tab在右边）→ 新页从右滑入；向左切反向
-                val forward = targetState.ordinal > initialState.ordinal
-                if (forward) {
-                    (fadeIn(effectsDefault()) + slideInHorizontally(spatialDefault()) { it / 12 })
-                        .togetherWith(fadeOut(effectsFast()) + slideOutHorizontally(spatialFast()) { -it / 12 })
-                } else {
-                    (fadeIn(effectsDefault()) + slideInHorizontally(spatialDefault()) { -it / 12 })
-                        .togetherWith(fadeOut(effectsFast()) + slideOutHorizontally(spatialFast()) { it / 12 })
-                }
-            },
-            label = "mainTab"
-        ) { tab ->
+        HorizontalPager(
+            state = tabPager,
+            modifier = Modifier.fillMaxSize(),
+            key = { page -> MainTab.entries[page] },
+        ) { page ->
+            val tab = MainTab.entries[page]
             saveableStateHolder.SaveableStateProvider(tab) {
                 when (tab) {
                     MainTab.Resolve -> ResolveScreen(
@@ -899,7 +940,11 @@ fun MainScreen(
                         ilanzouCloudViewModel,
                         lanzouCloudViewModel,
                         bookmarkViewModel = bookmarkViewModel,
-                        onOpenBookmarks = { showBookmarks = true }
+                        onOpenBookmarks = { showBookmarks = true },
+                        onOpenExternalWeb = { platform, url ->
+                            externalBrowseUrl = url
+                            externalBrowsePlatform = platform
+                        },
                     )
                     MainTab.Drive -> DriveScreen(
                         scrollBehavior = scrollBehavior,
@@ -938,7 +983,7 @@ fun MainScreen(
                         onQuarkSelectPrimary = { viewModel.setPrimary(it) },
                         onQuarkDeleteAccount = { viewModel.removeAccount(it) },
                         onManageAccounts = { showAccountManager = true },
-                        onDownloadStarted = { currentTab = MainTab.Download },
+                        onDownloadStarted = { openActiveDownloads() },
                         onUCLogin = { showUCLogin = true },
                         onUCLogout = { ucViewModel.logout() },
                         onXunleiLogin = { showXunleiLogin = true },
@@ -956,9 +1001,28 @@ fun MainScreen(
                         onILanzouLogin = { showILanzouLogin = true },
                         onILanzouLogout = { ilanzouViewModel.logout() },
                         onLanzouLogin = { showLanzouLogin = true },
-                        onLanzouLogout = { lanzouViewModel.logout() }
+                        onLanzouLogout = { lanzouViewModel.logout() },
+                        externalAccountLabels = buildMap {
+                            externalFeijipan?.let { put("feijipan", it.nickname) }
+                            externalCtfile?.let { put("ctfile", it.nickname) }
+                            externalWebAccounts.forEach { (id, account) ->
+                                account?.let { put(id, it.nickname) }
+                            }
+                        },
+                        onOpenExternalDrive = { platform ->
+                            externalBrowseUrl = null
+                            externalBrowsePlatform = platform
+                        },
+                        onLoginExternalDrive = { platform ->
+                            externalBrowseUrl = null
+                            externalLoginPlatform = platform
+                        },
                     )
-                    MainTab.Download -> DownloadScreen(scrollBehavior, downloadViewModel)
+                    MainTab.Download -> DownloadScreen(
+                        scrollBehavior,
+                        downloadViewModel,
+                        activeTabRequest = activeDownloadTabRequest,
+                    )
                     MainTab.Settings -> SettingsScreen(
                         scrollBehavior = scrollBehavior,
                         downloadThreads = settings.downloadThreads,
@@ -983,7 +1047,7 @@ fun MainScreen(
                         onDownloadUpdateApk = { url, name ->
                             scope.launch {
                                 downloadManager.enqueue(url = url, fileName = name)
-                                currentTab = MainTab.Download
+                                openActiveDownloads()
                             }
                         }
                     )
@@ -1003,7 +1067,10 @@ fun MainScreen(
             Row(modifier = Modifier.fillMaxSize()) {
                 MainNavigationRail(
                     currentTab = currentTab,
-                    onTabSelected = { currentTab = it }
+                    onTabSelected = {
+                        if (it != currentTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentTab = it
+                    }
                 )
                 Column(
                     modifier = Modifier
@@ -1035,7 +1102,10 @@ fun MainScreen(
             bottomBar = {
                 MainBottomBar(
                     currentTab = currentTab,
-                    onTabSelected = { currentTab = it }
+                    onTabSelected = {
+                        if (it != currentTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentTab = it
+                    }
                 )
             }
         ) { innerPadding ->
@@ -1132,6 +1202,78 @@ fun MainScreen(
                     "lanzou", "蓝奏云",
                     lanzouAccounts.map { com.yunget.app.ui.items.MultiAccountRow(it.id, it.remark, it.nickname, it.isPrimary) },
                 ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "feijipan", "小飞机网盘",
+                    listOfNotNull(
+                        externalFeijipan?.let {
+                            com.yunget.app.ui.items.MultiAccountRow(
+                                id = "primary",
+                                remark = "",
+                                nickname = it.nickname,
+                                isPrimary = true,
+                            )
+                        }
+                    ),
+                    openable = true,
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "ctfile", "城通网盘",
+                    listOfNotNull(
+                        externalCtfile?.let {
+                            com.yunget.app.ui.items.MultiAccountRow(
+                                id = "primary",
+                                remark = "",
+                                nickname = it.nickname,
+                                isPrimary = true,
+                            )
+                        }
+                    ),
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "aliyun", "阿里云盘",
+                    listOfNotNull(externalWebAccounts["aliyun"]?.let {
+                        com.yunget.app.ui.items.MultiAccountRow(
+                            "primary", "", it.nickname, true,
+                        )
+                    }),
+                    openable = true,
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "tianyi", "天翼云盘",
+                    listOfNotNull(externalWebAccounts["tianyi"]?.let {
+                        com.yunget.app.ui.items.MultiAccountRow(
+                            "primary", "", it.nickname, true,
+                        )
+                    }),
+                    openable = true,
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "weiyun", "腾讯微云",
+                    listOfNotNull(externalWebAccounts["weiyun"]?.let {
+                        com.yunget.app.ui.items.MultiAccountRow(
+                            "primary", "", it.nickname, true,
+                        )
+                    }),
+                    openable = true,
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "wopan", "联通沃盘",
+                    listOfNotNull(externalWebAccounts["wopan"]?.let {
+                        com.yunget.app.ui.items.MultiAccountRow(
+                            "primary", "", it.nickname, true,
+                        )
+                    }),
+                    openable = true,
+                ),
+                com.yunget.app.ui.screens.PlatformAccounts(
+                    "pikpak", "PikPak",
+                    listOfNotNull(externalWebAccounts["pikpak"]?.let {
+                        com.yunget.app.ui.items.MultiAccountRow(
+                            "primary", "", it.nickname, true,
+                        )
+                    }),
+                    openable = true,
+                ),
             ),
             onBack = { showAccountManager = false },
             onSelectPrimary = { platform, id ->
@@ -1146,6 +1288,7 @@ fun MainScreen(
                     "guangya" -> guangyaViewModel.setPrimary(id)
                     "ilanzou" -> ilanzouViewModel.setPrimary(id)
                     "lanzou" -> lanzouViewModel.setPrimary(id)
+                    "feijipan", "ctfile", "aliyun", "tianyi", "weiyun", "wopan", "pikpak" -> Unit
                 }
             },
             onDeleteAccount = { platform, id ->
@@ -1160,6 +1303,15 @@ fun MainScreen(
                     "guangya" -> guangyaViewModel.removeAccount(id)
                     "ilanzou" -> ilanzouViewModel.removeAccount(id)
                     "lanzou" -> lanzouViewModel.removeAccount(id)
+                    "feijipan", "ctfile", "aliyun", "tianyi", "weiyun", "wopan", "pikpak" -> {
+                        externalAccountStore.delete(platform)
+                        externalAccountRefresh++
+                        com.yunget.app.ui.login.clearExternalDriveSession(platform) { cleared ->
+                            if (!cleared) {
+                                SnackbarController.show("已移除云取中的账号记录。请在官网退出网页会话，或更新系统 WebView。")
+                            }
+                        }
+                    }
                 }
             },
             // 从账号管理页直接再加一个号：先关掉这一页，再打开对应平台的登录页。
@@ -1178,9 +1330,82 @@ fun MainScreen(
                     "guangya" -> showGuangYaLogin = true
                     "ilanzou" -> showILanzouLogin = true
                     "lanzou" -> showLanzouLogin = true
+                    "feijipan", "ctfile", "aliyun", "tianyi", "weiyun", "wopan", "pikpak" ->
+                        externalLoginPlatform = platform
+                }
+            },
+            onOpenAccount = { platform, _ ->
+                if (platform == "feijipan") {
+                    showAccountManager = false
+                    externalBrowsePlatform = "feijipan"
+                } else if (platform in setOf("ctfile", "aliyun", "tianyi", "weiyun", "wopan", "pikpak")) {
+                    showAccountManager = false
+                    externalBrowseUrl = null
+                    externalBrowsePlatform = platform
                 }
             },
         )
+    }
+
+    AnimatedVisibility(
+        visible = externalLoginPlatform != null,
+        enter = fadeIn(effectsDefault()) + scaleIn(motionTween(220), initialScale = 0.96f),
+        exit = fadeOut(effectsFast()) + scaleOut(motionTween(160), targetScale = 0.96f),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        externalLoginPlatform?.let { platform ->
+            com.yunget.app.ui.login.ExternalDriveLoginScreen(
+                platform = platform,
+                downloadManager = downloadManager,
+                onBack = { externalLoginPlatform = null },
+                onSaved = {
+                    externalLoginPlatform = null
+                    externalAccountRefresh++
+                    showAccountManager = true
+                },
+                onDownloaded = {
+                    externalLoginPlatform = null
+                    openActiveDownloads()
+                },
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = externalBrowsePlatform != null,
+        enter = fadeIn(effectsDefault()) + scaleIn(motionTween(220), initialScale = 0.96f),
+        exit = fadeOut(effectsFast()) + scaleOut(motionTween(160), targetScale = 0.96f),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (externalBrowsePlatform == "feijipan") {
+            com.yunget.app.ui.screens.FeijipanBrowserScreen(
+                downloadManager = downloadManager,
+                onBack = { externalBrowsePlatform = null },
+                onDownloaded = {
+                    externalBrowsePlatform = null
+                    openActiveDownloads()
+                },
+            )
+        } else {
+            externalBrowsePlatform?.let { platform ->
+                com.yunget.app.ui.login.ExternalDriveLoginScreen(
+                    platform = platform,
+                    downloadManager = downloadManager,
+                    initialUrl = externalBrowseUrl,
+                    browseMode = true,
+                    onBack = {
+                        externalBrowsePlatform = null
+                        externalBrowseUrl = null
+                    },
+                    onSaved = { externalAccountRefresh++ },
+                    onDownloaded = {
+                        externalBrowsePlatform = null
+                        externalBrowseUrl = null
+                        openActiveDownloads()
+                    },
+                )
+            }
+        }
     }
 
     // 公告与社区
@@ -1310,7 +1535,7 @@ fun MainScreen(
                     if (apk != null) {
                         scope.launch {
                             downloadManager.enqueue(url = apk.downloadUrl, fileName = apk.name)
-                            currentTab = MainTab.Download
+                            openActiveDownloads()
                         }
                         SnackbarController.show("已加入下载，完成后点击「打开」即可安装")
                     } else {
@@ -1324,7 +1549,7 @@ fun MainScreen(
                     if (apk != null) {
                         scope.launch {
                             downloadManager.enqueue(url = UpdateChecker.mirrorUrl(apk.downloadUrl), fileName = apk.name)
-                            currentTab = MainTab.Download
+                            openActiveDownloads()
                         }
                         SnackbarController.show("已通过镜像站加入下载，完成后点击「打开」即可安装")
                     } else {
@@ -1365,6 +1590,55 @@ fun MainScreen(
             }
         )
     }
+
+    if (showProviderConcurrencyNotice && !showAnalyticsDisclosure && !credentialLostNotice && !showProviderConcurrencyDialog) {
+        com.yunget.app.ui.components.ProviderConcurrencyNoticeDialog(
+            globalConnections = settings.downloadThreads,
+            onOpenQuickTune = {
+                settings.providerConcurrencyNoticeAckVersion = com.yunget.app.data.download.ProviderDownloadPolicy.CONCURRENCY_NOTICE_VERSION
+                showProviderConcurrencyNotice = false
+                providerSafeCapEnabled = settings.providerSafeCapEnabled
+                providerThreadOverrides = settings.providerThreadOverrides
+                showProviderConcurrencyDialog = true
+            },
+            onDismissForever = {
+                settings.providerConcurrencyNoticeAckVersion = com.yunget.app.data.download.ProviderDownloadPolicy.CONCURRENCY_NOTICE_VERSION
+                showProviderConcurrencyNotice = false
+            },
+        )
+    }
+
+    if (showProviderConcurrencyDialog) {
+        val maxAllowed = if (settings.downloadEngineId == com.yunget.app.data.download.NativePreviewRouting.ENGINE_ID) {
+            SettingsRepository.MAX_DOWNLOAD_THREADS
+        } else {
+            SettingsRepository.COMPAT_DOWNLOAD_THREADS
+        }
+        com.yunget.app.ui.components.ProviderConcurrencyQuickDialog(
+            globalConnections = settings.downloadThreads,
+            maxAllowedConnections = maxAllowed,
+            safeCapEnabled = providerSafeCapEnabled,
+            overrides = providerThreadOverrides,
+            onSafeCapEnabledChange = { enabled ->
+                providerSafeCapEnabled = enabled
+                settings.providerSafeCapEnabled = enabled
+            },
+            onOverrideChange = { key, value ->
+                val next = providerThreadOverrides.toMutableMap()
+                if (value == null) next.remove(key) else next[key] = value
+                providerThreadOverrides = next
+                settings.providerThreadOverrides = next
+            },
+            onResetAll = {
+                providerSafeCapEnabled = true
+                providerThreadOverrides = emptyMap()
+                settings.providerSafeCapEnabled = true
+                settings.providerThreadOverrides = emptyMap()
+                SnackbarController.show("已恢复全部分网盘默认安全并发")
+            },
+            onDismiss = { showProviderConcurrencyDialog = false },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1373,18 +1647,56 @@ internal fun MainAppBar(
     tab: MainTab,
     scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior? = null,
     onBookmarks: () -> Unit = {},
+    onProviderConcurrency: () -> Unit = {},
     onNotifications: () -> Unit = {},
     unreadNotifications: Int = 0,
 ) {
     val title = if (tab == MainTab.Resolve) "云取" else tab.title
+    val haptic = LocalHapticFeedback.current
+    val animatedTitle: @Composable () -> Unit = {
+        AnimatedContent(
+            targetState = title,
+            transitionSpec = {
+                (fadeIn(effectsFast()) + slideInHorizontally(effectsFast()) { it / 10 })
+                    .togetherWith(
+                        fadeOut(effectsFast()) + slideOutHorizontally(effectsFast()) { -it / 10 }
+                    )
+            },
+            label = "mainAppBarTitle",
+        ) { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
     val actions: @Composable RowScope.() -> Unit = {
         if (tab == MainTab.Resolve) {
-            androidx.compose.material3.IconButton(onClick = onBookmarks) {
+            androidx.compose.material3.IconButton(onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onBookmarks()
+            }) {
                 Icon(Icons.Outlined.Bookmarks, contentDescription = "收藏网盘链接")
             }
             Spacer(Modifier.size(4.dp))
         }
-        androidx.compose.material3.FilledTonalIconButton(onClick = onNotifications) {
+        if (tab == MainTab.Download) {
+            androidx.compose.material3.IconButton(onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onProviderConcurrency()
+            }) {
+                Icon(
+                    Icons.Outlined.Tune,
+                    contentDescription = "分网盘并发快捷调节",
+                )
+            }
+            Spacer(Modifier.size(4.dp))
+        }
+        androidx.compose.material3.FilledTonalIconButton(onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onNotifications()
+        }) {
             androidx.compose.material3.BadgedBox(
                 badge = {
                     if (unreadNotifications > 0) androidx.compose.material3.Badge {
@@ -1414,124 +1726,24 @@ internal fun MainAppBar(
             ),
         )
     } else {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
-                actions = actions,
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-            )
-        }
+        TopAppBar(
+            title = animatedTitle,
+            actions = actions,
+            scrollBehavior = scrollBehavior,
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+                scrolledContainerColor = MaterialTheme.colorScheme.background,
+            ),
+        )
     }
 }
 
-/**
- * 底部导航栏（竖屏）：4 个主 Tab（解析 / 网盘 / 下载 / 设置）。
- */
 @Composable
-internal fun MainBottomBar(
-    currentTab: MainTab,
-    onTabSelected: (MainTab) -> Unit
-) {
-    val classic = LocalAppUiStyle.current == AppUiStyle.CLASSIC
-    Column(Modifier.fillMaxWidth()) {
-        if (!classic) {
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-            )
-        }
-        NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-        ) {
-            MainTab.values().forEach { tab ->
-                val iconScale by animateFloatAsState(
-                    targetValue = if (currentTab == tab) 1.06f else 1f,
-                    animationSpec = spatialFast(), label = "bottomNavigationSelection",
-                )
-                NavigationBarItem(
-                    selected = currentTab == tab,
-                    onClick = { onTabSelected(tab) },
-                    icon = {
-                        Icon(
-                            imageVector = if (currentTab == tab) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.title,
-                            modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale },
-                        )
-                    },
-                    label = { Text(tab.title) },
-                    colors = if (classic) NavigationBarItemDefaults.colors()
-                    else NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
-            }
-        }
-    }
+internal fun MainBottomBar(currentTab: MainTab, onTabSelected: (MainTab) -> Unit) {
+    SharedBottomBar(currentTab, onTabSelected, LocalAppUiStyle.current == AppUiStyle.CLASSIC, spatialFast())
 }
 
-/**
- * 侧边导航栏（横屏）：同 4 个主 Tab，未选中项只显示图标，节省横向空间。
- */
 @Composable
-internal fun MainNavigationRail(
-    currentTab: MainTab,
-    onTabSelected: (MainTab) -> Unit
-) {
-    val classic = LocalAppUiStyle.current == AppUiStyle.CLASSIC
-    Row(modifier = Modifier.fillMaxHeight()) {
-        NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxHeight(),
-        ) {
-            MainTab.values().forEach { tab ->
-                val iconScale by animateFloatAsState(
-                    targetValue = if (currentTab == tab) 1.06f else 1f,
-                    animationSpec = spatialFast(), label = "railNavigationSelection",
-                )
-                NavigationRailItem(
-                    selected = currentTab == tab,
-                    onClick = { onTabSelected(tab) },
-                    icon = {
-                        Icon(
-                            imageVector = if (currentTab == tab) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.title,
-                            modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale },
-                        )
-                    },
-                    label = { Text(tab.title) },
-                    alwaysShowLabel = true,
-                    colors = if (classic) NavigationRailItemDefaults.colors()
-                    else NavigationRailItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
-            }
-        }
-        if (!classic) {
-            VerticalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-            )
-        }
-    }
+internal fun MainNavigationRail(currentTab: MainTab, onTabSelected: (MainTab) -> Unit) {
+    SharedNavigationRail(currentTab, onTabSelected, LocalAppUiStyle.current == AppUiStyle.CLASSIC, spatialFast())
 }

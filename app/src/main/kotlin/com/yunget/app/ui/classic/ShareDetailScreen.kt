@@ -1,5 +1,7 @@
 package com.yunget.app.ui.classic
 
+import com.yunget.app.data.network.model.formatShareFileTime
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -261,6 +263,13 @@ fun ShareDetailScreen(
                 )
             }
         }
+
+        com.yunget.app.ui.components.LazyColumnFastScrollbar(
+            listState = listState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+            topPadding = 12.dp,
+            bottomPadding = if (viewModel.multiSelectMode) 164.dp else 76.dp
+        )
 
         // 返回顶部按钮（上滑离开顶部后显示；多选模式下上移避开底部批量栏）
         ScrollToTopButton(
@@ -583,7 +592,10 @@ internal fun ShareFileRow(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (file.isdir) "文件夹" else formatSize(file.fsize),
+                    text = listOf(
+                        if (file.isdir) "文件夹" else formatSize(file.fsize),
+                        remember(file.modifyTime) { formatShareFileTime(file.modifyTime) },
+                    ).filter(String::isNotEmpty).joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

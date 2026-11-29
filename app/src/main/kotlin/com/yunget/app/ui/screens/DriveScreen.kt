@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yunget.app.ui.login.externalDrives
 import com.yunget.app.ui.theme.ThemeController
 import com.yunget.app.ui.theme.spatialDefault
 import com.yunget.app.ui.theme.spatialFast
@@ -109,10 +110,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.ChevronRight
 
-/**
- * 网盘账号展示模型。
- * TODO: 迅雷 / UC 后续接入 cookie 登录后，isLoggedIn 由真实登录态驱动。
- */
+/** 网盘账号展示模型，登录态均由各平台真实账号实体驱动。 */
 /**
  * 账号副标题：**备注优先**，没有备注才用平台昵称。
  *
@@ -220,6 +218,10 @@ fun DriveScreen(
     /** 蓝奏云登录/退出 */
     onLanzouLogin: () -> Unit = {},
     onLanzouLogout: () -> Unit = {},
+    /** 文析同源缺口平台的已登录昵称：小飞机、城通、阿里、天翼、微云、沃盘、PikPak。 */
+    externalAccountLabels: Map<String, String?> = emptyMap(),
+    onOpenExternalDrive: (String) -> Unit = {},
+    onLoginExternalDrive: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (com.yunget.app.ui.theme.LocalAppUiStyle.current == com.yunget.app.ui.theme.AppUiStyle.CLASSIC) {
@@ -272,6 +274,9 @@ fun DriveScreen(
             onILanzouLogout = onILanzouLogout,
             onLanzouLogin = onLanzouLogin,
             onLanzouLogout = onLanzouLogout,
+            externalAccountLabels = externalAccountLabels,
+            onOpenExternalDrive = onOpenExternalDrive,
+            onLoginExternalDrive = onLoginExternalDrive,
             modifier = modifier,
         )
         return
@@ -286,7 +291,7 @@ fun DriveScreen(
         "quark" to "夸克网盘", "uc" to "UC 网盘", "xunlei" to "迅雷网盘",
         "baidu" to "百度网盘", "c139" to "139 网盘", "pan123" to "123 云盘",
         "pan115" to "115 网盘", "guangya" to "光鸭云盘", "ilanzou" to "蓝奏云优享版", "lanzou" to "蓝奏云"
-    )
+    ) + externalDrives.map { (id, drive) -> id to drive.title }
     if (showOrder) DriveOrderDialog(
         items = orderItems, order = accountOrder,
         onChange = { accountOrder = it; orderSettings.driveAccountOrder = it },
@@ -399,7 +404,7 @@ fun DriveScreen(
 
     // 进入网盘页加载空间详情（仅已登录平台）
     LaunchedEffect(Unit) {
-        driveQuotaViewModel.loadAll()
+        driveQuotaViewModel.loadAll(includeBaidu = false)
     }
     // 下拉刷新状态：绑定空间配额加载中状态
     val isRefreshing by driveQuotaViewModel.loading.collectAsStateWithLifecycle()
@@ -452,7 +457,26 @@ fun DriveScreen(
             },
             { showLanzouSheet = true }, onLanzouLogin
         ),
-    )
+    ) + externalDrives.map { (id, drive) ->
+        val saved = externalAccountLabels[id] != null
+        DriveEntry(
+            DriveAccount(
+                id = id,
+                name = drive.title,
+                description = when {
+                    drive.url == null -> "登录后浏览个人文件与下载"
+                    saved -> "网页入口已保存"
+                    else -> "使用官网登录、浏览文件与下载"
+                },
+                avatarText = drive.avatar,
+                isLoggedIn = saved,
+            ),
+            quota = null,
+            onClick = { onOpenExternalDrive(id) },
+            onMoreClick = null,
+            onLogin = { onLoginExternalDrive(id) },
+        )
+    }
 
     // 账号列表 ↔ 夸克云盘 ↔ UC 云盘 ↔ 迅雷云盘 ↔ 百度云盘 ↔ 139 云盘 ↔ 123 云盘 ↔ 115 云盘 ↔ 光鸭云盘 ↔ 蓝奏云优享版 ↔ 蓝奏云：平滑过渡（淡入 + 轻微缩放，不僵硬）
     AnimatedContent(
@@ -725,21 +749,18 @@ private fun DriveListContent(
             }
             item(key = "display_options") {
                 Surface(
-                    Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                    Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(Modifier.padding(4.dp)) {
                         Surface(onClick = onOrderClick, shape = RoundedCornerShape(16.dp), color = Color.Transparent) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(12.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Icon(Icons.Outlined.Sort, null, tint = MaterialTheme.colorScheme.primary)
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("平台排序", style = MaterialTheme.typography.bodyLarge)
-                                    Text("调整各分组内的显示顺序", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Text("平台排序", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                 Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -747,14 +768,11 @@ private fun DriveListContent(
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                 .toggleable(value = hideUnlogged, role = Role.Switch, onValueChange = onHideUnloggedChange)
-                                .heightIn(min = 64.dp).padding(12.dp),
+                                .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("隐藏未登录网盘", style = MaterialTheme.typography.bodyLarge)
-                                Text("只显示已经登录的平台", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text("隐藏未登录网盘", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                             Switch(checked = hideUnlogged, onCheckedChange = null)
                         }
                     }
@@ -791,25 +809,48 @@ private fun DriveListContent(
 
 @Composable
 private fun DriveOverview(loggedInCount: Int, platformCount: Int, onManageAccounts: (() -> Unit)?) {
-    Card(
-        Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
     ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("网盘账号", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-            Text("$loggedInCount 个平台已登录 · 共 $platformCount 个平台", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-            Text(
-                if (loggedInCount == 0) "选择平台登录，开始浏览与下载" else "点击平台浏览文件，在更多菜单中查看账号",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(13.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                contentColor = MaterialTheme.colorScheme.primary,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Cloud, contentDescription = null, modifier = Modifier.size(23.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "$loggedInCount / $platformCount 个平台已登录",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    if (loggedInCount == 0) "选择平台登录后浏览与下载" else "浏览文件或管理账号",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                )
+            }
             if (onManageAccounts != null) {
                 FilledTonalButton(
-                    onClick = onManageAccounts, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    onClick = onManageAccounts,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
-                    Icon(Icons.Outlined.ManageAccounts, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("管理全部账号")
+                    Icon(Icons.Outlined.ManageAccounts, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("管理账号", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
